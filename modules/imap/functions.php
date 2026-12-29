@@ -169,7 +169,7 @@ function format_imap_folder_section($folders, $id, $output_mod, $with_input = fa
             $results .= '</div>';
         }
         if($can_share_folders) {
-            $results .= '<div class="dropdown"><a href="#" class="action-link" data-bs-toggle="dropdown" aria-expanded="false"><i class="icon bi bi-three-dots-vertical"></i></a><ul class="dropdown-menu dropdown-menu"><li data-id="'.$id.'" data-folder-uid="'.$output_mod->html_safe($folder_name).'" data-folder="'.$output_mod->html_safe($folder['basename']).'"><a href="#" class="dropdown-item share"><i class="icon bi bi-share"></i> Share</a></ul></div>';
+            $results .= '<div class="dropdown"><a href="#" class="action-link" data-bs-toggle="dropdown" aria-expanded="false"><i class="icon bi bi-three-dots-vertical"></i></a><ul class="dropdown-menu dropdown-menu"><li data-id="'.$id.'" data-folder-uid="'.$output_mod->html_safe($folder_name).'" data-folder="'.$output_mod->html_safe($folder['name']).'"><a href="#" class="dropdown-item share"><i class="icon bi bi-share"></i> Share</a></ul></div>';
         }
         $results .= '</li>';
     }
@@ -297,8 +297,10 @@ function format_imap_message_list($msg_list, $output_module, $parent_list=false,
             $from = preg_replace("/(\<.+\>)/U", '', $msg['to']);
             $icon = 'sent';
         }
+        // Dovecot 2.4 sets the $HasNoAttachment keyword by default, which contains "attachment"
+        $msg_flags = str_ireplace('$HasNoAttachment', '', $msg['flags']);
         foreach (array('attachment', 'deleted', 'flagged', 'answered', 'draft') as $flag) {
-            if (mb_stristr($msg['flags'], $flag)) {
+            if (mb_stristr($msg_flags, $flag)) {
                 $flags[] = $flag;
             }
         }
@@ -899,17 +901,7 @@ function add_attached_images($txt, $uid, $struct, $imap) {
 if (!hm_exists('imap_refresh_oauth2_token')) {
 function imap_refresh_oauth2_token($server, $config) {
     if ((int) $server['expiration'] <= time()) {
-        $oauth2_data = get_oauth2_data($config);
-        $details = array();
-        if ($server['server'] == 'imap.gmail.com') {
-            $details = $oauth2_data['gmail'];
-        }
-        elseif ($server['server'] == 'imap-mail.outlook.com') {
-            $details = $oauth2_data['outlook'];
-        }
-        elseif ($server['server'] == 'imap-mail.office365.com') {
-            $details = $oauth2_data['office365'];
-        }
+        $details = getOauth2ServerDetails($server, $config);
         if (!empty($details)) {
             $oauth2 = new Hm_Oauth2($details['client_id'], $details['client_secret'], $details['client_uri']);
             $result = $oauth2->refresh_token($details['refresh_uri'], $server['refresh_token']);
@@ -1584,7 +1576,29 @@ if (!hm_exists('forward_dropdown')) {
 }
 
 if (!hm_exists('connect_to_imap_server')) {
-    function connect_to_imap_server($address, $name, $port, $user, $pass, $tls, $imap_sieve_host, $enableSieve, $type, $context, $hidden = false, $server_id = false, $sieve_tls = false, $show_errors = true) {
+    function connect_to_imap_server($address, $name, $port, $user, $pass, $tls, $imap_sieve_host, $enableSieve, $type, $context, $hidden = false, $server_id = false, $sieve_tls = false, $show_errors = true, $tls_verify = null) {
+        $site_config = (is_object($context) && isset($context->config)) ? $context->config : null;
+        if ($type === 'jmap') {
+            $target_ok = hm_server_url_is_allowed($address, $site_config);
+        } else {
+            $target = hm_server_connect_target($address, $site_config);
+            $target_ok = $target !== false;
+            if ($target_ok) {
+                $address = $target['host'];
+            }
+            if ($type === 'imap' && !hm_server_port_is_valid($port)) {
+                $target_ok = false;
+            }
+        }
+        if ($target_ok && $enableSieve && $imap_sieve_host && !hm_sieve_host_is_allowed($imap_sieve_host, $site_config)) {
+            $target_ok = false;
+        }
+        if (!$target_ok) {
+            if ($show_errors) {
+                Hm_Msgs::add('Could not add server', 'danger');
+            }
+            return null;
+        }
         $imap_list = array(
             'name' => $name,
             'server' => $address,
@@ -1593,6 +1607,9 @@ if (!hm_exists('connect_to_imap_server')) {
             'port' => $port,
             'user' => $user,
             'tls' => $tls);
+        if ($tls_verify !== null) {
+            $imap_list['tls_verify'] = (bool) $tls_verify;
+        }
 
         if (!$server_id || ($server_id && $pass)) {
             $imap_list['pass'] = $pass;

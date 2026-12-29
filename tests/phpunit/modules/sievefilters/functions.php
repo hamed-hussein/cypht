@@ -87,6 +87,16 @@ class Hm_Test_Mock_Sieve_Site_Config {
     }
 }
 
+/**
+ * Stands in for an output module where the markup helpers only need trans().
+ * Returning the key verbatim keeps the assertions independent of translations.
+ */
+class Hm_Test_Sieve_Trans_Stub {
+    public function trans($string) {
+        return $string;
+    }
+}
+
 class Hm_Test_Sievefilters_Functions extends TestCase {
 
     public function setUp(): void {
@@ -124,7 +134,7 @@ class Hm_Test_Sievefilters_Functions extends TestCase {
      * @preserveGlobalState disabled
      * @runInSeparateProcess
      */
-    public function test_generate_main_script_orders_cypht_scripts_by_priority() {
+    public function test_generate_main_script_orders_scripts_by_priority_with_external_first() {
         $result = generate_main_script(array(
             'manual_script-30-cypht',
             'main_script',
@@ -135,8 +145,21 @@ class Hm_Test_Sievefilters_Functions extends TestCase {
         ));
 
         $this->assertStringStartsWith("require [\"include\"];", $result);
-        $this->assertStringContainsString("include :personal \"blocked_senders\";\ninclude :personal \"archive_now-5-cypht\";\ninclude :personal \"from_message-20-cyphtfilter\";\ninclude :personal \"manual_script-30-cypht\";", $result);
-        $this->assertStringNotContainsString('not-managed-script', $result);
+        $this->assertStringContainsString("include :personal \"blocked_senders\";\ninclude :personal \"not-managed-script\";\ninclude :personal \"archive_now-5-cypht\";\ninclude :personal \"from_message-20-cyphtfilter\";\ninclude :personal \"manual_script-30-cypht\";", $result);
+    }
+
+    /**
+     * @preserveGlobalState disabled
+     * @runInSeparateProcess
+     */
+    public function test_generate_main_script_skips_disabled_scripts() {
+        $result = generate_main_script(array(
+            'sdisabled_from_message-20-cyphtfilter',
+            'archive_now-5-cypht',
+            'sdisabled_not-managed-script',
+        ));
+
+        $this->assertEquals("require [\"include\"];\n\ninclude :personal \"archive_now-5-cypht\";\n", $result);
     }
 
     /**
@@ -626,7 +649,7 @@ class Hm_Test_Sievefilters_Functions extends TestCase {
      * @preserveGlobalState disabled
      * @runInSeparateProcess
      */
-    public function test_get_mailbox_filters_lists_only_cypht_scripts() {
+    public function test_get_mailbox_filters_lists_cypht_and_external_scripts() {
         $scripts = array(
             'main_script' => 'require ["include"];',
             'project_archive-20-cypht' => 'require ["fileinto"];',
@@ -669,9 +692,146 @@ class Hm_Test_Sievefilters_Functions extends TestCase {
 
         $result = get_mailbox_filters($mailbox, $site_config, $user_config);
 
-        $this->assertEquals(2, $result['count']);
+        $this->assertEquals(3, $result['count']);
         $this->assertStringContainsString('from message', $result['list']);
         $this->assertStringContainsString('project archive', $result['list']);
-        $this->assertStringNotContainsString('external-script', $result['list']);
+        $this->assertStringContainsString('external-script', $result['list']);
+    }
+
+    /**
+     * @preserveGlobalState disabled
+     * @runInSeparateProcess
+     */
+    public function test_get_mailbox_filters_shows_disabled_cypht_filter_unchecked_with_its_name() {
+        MockSieveClientStorage::setScripts(array(
+            'main_script' => 'require ["include"];',
+            'sdisabled_from_message-10-cyphtfilter' => 'require ["fileinto"];',
+        ));
+        Hm_Test_Mock_Sieve_Client_Factory::setMockCreator(function() {
+            $client = $this->createMock(PhpSieveManager\ManageSieve\Client::class);
+            $client->method('listScripts')->willReturnCallback(function() {
+                return array_keys(MockSieveClientStorage::getScripts());
+            });
+            return $client;
+        });
+        $mailbox = array(
+            'name' => 'Primary Account',
+            'sieve_config_host' => 'tls://sieve.example.com:4190',
+            'sieve_extensions' => array('fileinto'),
+        );
+
+        $result = get_mailbox_filters($mailbox, new Hm_Test_Mock_Sieve_Site_Config(), new Hm_Mock_Config());
+
+        $this->assertStringContainsString('<td>from message</td>', $result['list']);
+        $this->assertStringContainsString('script_name_parsed="from message"', $result['list']);
+        $this->assertStringContainsString('script_name="sdisabled_from_message-10-cyphtfilter"', $result['list']);
+        $this->assertStringNotContainsString(' checked', $result['list']);
+        $this->assertStringNotContainsString('sdisabled from', $result['list']);
+    }
+
+    /**
+     * @preserveGlobalState disabled
+     * @runInSeparateProcess
+     */
+    public function test_client_factory_returns_cached_client_for_same_account() {
+        require_once APP_PATH.'modules/sievefilters/hm-sieve.php';
+
+        $imap_account = array(
+            'sieve_config_host' => 'tls://sieve.example.com:4190',
+            'user' => 'alice@example.com',
+        );
+        $cache_key = md5($imap_account['sieve_config_host'].'|'.$imap_account['user']);
+        $cached_client = $this->createMock(PhpSieveManager\ManageSieve\Client::class);
+
+        $instances = (new ReflectionClass(Hm_Sieve_Client_Factory::class))->getProperty('instances');
+        $instances->setAccessible(true);
+        $instances->setValue(null, array($cache_key => $cached_client));
+
+        $client = (new Hm_Sieve_Client_Factory())->init(null, $imap_account, false);
+
+        $this->assertSame($cached_client, $client);
+    }
+
+    /**
+     * @preserveGlobalState disabled
+     * @runInSeparateProcess
+     */
+    public function test_client_factory_cache_is_keyed_per_account() {
+        require_once APP_PATH.'modules/sievefilters/hm-sieve.php';
+
+        $alice_account = array('sieve_config_host' => 'tls://sieve.example.com:4190', 'user' => 'alice@example.com');
+        $bob_account = array('sieve_config_host' => 'tls://sieve.example.com:4190', 'user' => 'bob@example.com');
+        $alice_key = md5($alice_account['sieve_config_host'].'|'.$alice_account['user']);
+        $bob_key = md5($bob_account['sieve_config_host'].'|'.$bob_account['user']);
+        $alice_client = $this->createMock(PhpSieveManager\ManageSieve\Client::class);
+        $bob_client = $this->createMock(PhpSieveManager\ManageSieve\Client::class);
+
+        $instances = (new ReflectionClass(Hm_Sieve_Client_Factory::class))->getProperty('instances');
+        $instances->setAccessible(true);
+        $instances->setValue(null, array($alice_key => $alice_client, $bob_key => $bob_client));
+
+        $factory = new Hm_Sieve_Client_Factory();
+
+        $this->assertSame($alice_client, $factory->init(null, $alice_account, false));
+        $this->assertSame($bob_client, $factory->init(null, $bob_account, false));
+    }
+
+    /**
+     * @preserveGlobalState disabled
+     * @runInSeparateProcess
+     */
+    public function test_shared_client_keeps_connection_open_until_destroyed() {
+        require_once APP_PATH.'modules/sievefilters/hm-sieve.php';
+
+        $socket = fopen('php://memory', 'r+');
+        $client = new Hm_Sieve_Shared_Client('sieve.example.com');
+        foreach (array('sock' => $socket, 'connected' => true) as $name => $value) {
+            $property = new ReflectionProperty(PhpSieveManager\ManageSieve\Client::class, $name);
+            $property->setAccessible(true);
+            $property->setValue($client, $value);
+        }
+
+        $client->close();
+        $this->assertTrue(is_resource($socket));
+
+        unset($client);
+        $this->assertFalse(is_resource($socket));
+    }
+
+    /* ------------------------------------------------------------------ *
+     * block_filter_dropdown
+     * ------------------------------------------------------------------ */
+
+    /**
+     * @preserveGlobalState disabled
+     * @runInSeparateProcess
+     */
+    public function test_block_filter_dropdown_includes_scope_and_all_block_actions() {
+        $html = block_filter_dropdown(new Hm_Test_Sieve_Trans_Stub(), 'serverA');
+
+        $this->assertStringContainsString('id="blockSenderScope"', $html);
+        $this->assertStringContainsString('value="sender"', $html);
+        $this->assertStringContainsString('value="domain"', $html);
+        foreach (array('default', 'discard', 'blocked', 'reject_default', 'reject_with_message') as $action) {
+            $this->assertStringContainsString('value="'.$action.'"', $html);
+        }
+        $this->assertStringContainsString('id="block_sender"', $html);
+        $this->assertStringContainsString('mailbox_id="serverA"', $html);
+    }
+
+    /**
+     * The message page reuses the dropdown without the sender/domain choice.
+     *
+     * @preserveGlobalState disabled
+     * @runInSeparateProcess
+     */
+    public function test_block_filter_dropdown_can_drop_the_scope_selector_and_take_an_increment() {
+        $html = block_filter_dropdown(new Hm_Test_Sieve_Trans_Stub(), 'serverA', false, 'unblock_sender', 'Unblock', '_2');
+
+        $this->assertStringNotContainsString('id="blockSenderScope"', $html);
+        $this->assertStringContainsString('id="dropdownMenuBlockSender_2"', $html);
+        $this->assertStringContainsString('id="block_sender_form_2"', $html);
+        $this->assertStringContainsString('id="unblock_sender_2"', $html);
+        $this->assertStringContainsString('Unblock', $html);
     }
 }

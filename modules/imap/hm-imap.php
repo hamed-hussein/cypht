@@ -35,10 +35,16 @@ class Hm_IMAP_List {
     }
 
     public static function service_connect($id, $server, $user, $pass, $cache=false) {
+        if (!hm_mailbox_server_is_allowed($server)) {
+            Hm_Debug::add('Blocked mailbox connection to a disallowed host');
+            self::$server_list[$id]['object'] = false;
+            return false;
+        }
         $config = array(
             'server'    => $server['server'],
             'port'      => $server['port'],
             'tls'       => $server['tls'],
+            'tls_verify' => hm_server_tls_verify($server),
             'type'      => array_key_exists('type', $server) ? $server['type'] : 'imap',
             'username'  => $user,
             'password'  => $pass,
@@ -101,15 +107,18 @@ if (!class_exists('Hm_IMAP')) {
         /* maximum characters to read in from a request */
         public $max_read = false;
 
-        /* SSL connection knobs */
-        public $verify_peer_name = false;
-        public $verify_peer = false;
+        /* SSL connection knobs. Overridden from the server tls_verify flag in connect(). */
+        public $verify_peer_name = true;
+        public $verify_peer = true;
 
         /* IMAP server IP address or hostname */
         public $server = '127.0.0.1';
 
         /* IP port to connect to. Standard port is 143, TLS is 993 */
         public $port = 143;
+
+        /* socket connect timeout in seconds, overridable via 'timeout' config key */
+        public $timeout = 10;
 
         /* enable TLS when connecting to the IMAP server */
         public $tls = false;
@@ -222,14 +231,12 @@ if (!class_exists('Hm_IMAP')) {
                 else {
                     $this->server = 'tcp://'.$this->server;
                 }
+                $this->verify_peer = hm_server_tls_verify($config);
+                $this->verify_peer_name = $this->verify_peer;
                 $this->debug[] = 'Connecting to '.$this->server.' on port '.$this->port;
-                $ctx = stream_context_create();
+                $ctx = hm_tls_stream_context($this->verify_peer);
 
-                stream_context_set_option($ctx, 'ssl', 'verify_peer_name', $this->verify_peer_name);
-                stream_context_set_option($ctx, 'ssl', 'verify_peer', $this->verify_peer);
-
-                $timeout = 10;
-                $this->handle = Hm_Functions::stream_socket_client($this->server, $this->port, $errorno, $errorstr, $timeout, STREAM_CLIENT_CONNECT, $ctx);
+                $this->handle = Hm_Functions::stream_socket_client($this->server, $this->port, $errorno, $errorstr, $this->timeout, STREAM_CLIENT_CONNECT, $ctx);
                 if (is_resource($this->handle)) {
                     $this->debug[] = 'Successfully opened port to the IMAP server';
                     $this->state = 'connected';
@@ -271,8 +278,14 @@ if (!class_exists('Hm_IMAP')) {
          */
         public function authenticate($username, $password) {
             $this->get_capability();
+            /* Implicit TLS is already encrypted. Otherwise STARTTLS must succeed before
+             * any login command: a failed upgrade used to fall through and send the
+             * password on the plaintext socket. No STARTTLS capability still returns true. */
             if (!$this->tls) {
-                $this->starttls();
+                if (!$this->starttls()) {
+                    $this->debug[] = 'Log in for ' . $username . ' FAILED';
+                    return false;
+                }
             }
             $scramMechanisms = [
                 'scram-sha-1', 'scram-sha-1-plus',
@@ -351,27 +364,50 @@ if (!class_exists('Hm_IMAP')) {
         }
 
         /**
-         * attempt starttls
-         * @return void
+         * Attempt STARTTLS. A server that does not offer it keeps the plaintext session.
+         * A failed upgrade closes the socket and must not be followed by authentication.
+         * @return bool true when login may continue
          */
         public function starttls() {
-            if ($this->is_supported('STARTTLS')) {
-                $command = "STARTTLS\r\n";
-                $this->send_command($command);
-                $response = $this->get_response();
-                if (!empty($response)) {
-                    $end = array_pop($response);
-                    if (mb_substr($end, 0, mb_strlen('A'.$this->command_count.' OK')) == 'A'.$this->command_count.' OK') {
-                        Hm_Functions::stream_socket_enable_crypto($this->handle, get_tls_stream_type());
-                    }
-                    else {
-                        $this->debug[] = 'Unexpected results from STARTTLS: '.implode(' ', $response);
-                    }
-                }
-                else {
-                    $this->debug[] = 'No response from STARTTLS command';
-                }
+            if (!$this->is_supported('STARTTLS')) {
+                return true;
             }
+            $command = "STARTTLS\r\n";
+            $this->send_command($command);
+            $response = $this->get_response();
+            if (empty($response)) {
+                $this->debug[] = 'No response from STARTTLS command';
+                $this->abort_tls('Could not start TLS');
+                return false;
+            }
+            $end = array_pop($response);
+            if (mb_substr($end, 0, mb_strlen('A'.$this->command_count.' OK')) != 'A'.$this->command_count.' OK') {
+                $this->debug[] = 'Unexpected results from STARTTLS: '.implode(' ', $response);
+                $this->abort_tls('Could not start TLS');
+                return false;
+            }
+            if (Hm_Functions::stream_socket_enable_crypto($this->handle, get_tls_stream_type()) !== true) {
+                $this->debug[] = 'STARTTLS crypto negotiation failed';
+                $this->abort_tls('Could not start TLS');
+                return false;
+            }
+            return true;
+        }
+
+        /**
+         * Close the socket after a failed STARTTLS upgrade.
+         * @param string $message user-facing connection error
+         * @return void
+         */
+        private function abort_tls($message) {
+            $this->con_error_msg = $message;
+            $this->debug[] = $message;
+            if (is_resource($this->handle)) {
+                fclose($this->handle);
+            }
+            $this->handle = false;
+            $this->state = 'disconnected';
+            Hm_Msgs::add($message, 'danger');
         }
 
         /* ------------------ UNSELECTED STATE COMMANDS ------------------------ */
@@ -432,7 +468,15 @@ if (!class_exists('Hm_IMAP')) {
                 }
                 elseif (mb_strpos($line, 'NO') !== false || mb_strpos($line, 'BAD') !== false) {
                     $this->debug[] = 'SETACL failed: ' . $line;
-                    Hm_Msgs::add('SETACL failed:' . $line, 'danger');
+                    $reason = trim($line);
+                    if (preg_match('/^\S+\s+(?:NO|BAD)(?:\s+\[\s*([^\]]*?)\s*\])?(?:\s+(.*))?$/i', $reason, $matches)) {
+                        $reason = trim($matches[2] ?? '');
+                        if ($reason === '') {
+                            $code = trim($matches[1] ?? '');
+                            $reason = 'The server rejected the request for an unknown reason'.($code !== '' ? ' ('.$code.')' : '').'.';
+                        }
+                    }
+                    Hm_Msgs::add('Could not update folder permissions: '.htmlspecialchars($reason, ENT_QUOTES, 'UTF-8'), 'danger');
                     return false;
                 }
             }
@@ -678,7 +722,8 @@ if (!class_exists('Hm_IMAP')) {
                     if (($folder == $namespace && $namespace) || mb_stristr($flags, 'hashchildren') || mb_stristr($flags, 'haschildren')) {
                         $has_kids = true;
                     }
-                    if ($folder != 'INBOX' && $folder != $namespace && mb_stristr($flags, 'noselect')) {
+                    if ($folder != 'INBOX' && $folder != $namespace &&
+                        (mb_stristr($flags, 'noselect') || mb_stristr($flags, 'nonexistent'))) {
                         $no_select = true;
                     }
                     /* EIMS work-around */
@@ -1204,7 +1249,7 @@ if (!class_exists('Hm_IMAP')) {
         /**
         * This function maps raw IMAP rights to human-readable permissions.
         *
-        * It takes the raw IMAP rights string, such as 'lrws' and converts it into a more
+        * It takes a raw IMAP rights string, such as 'lrsw', and converts it into a more
         * understandable format like 'Lookup, Read, Write, Write Seen'.
         *
         * @param string $rights The string of IMAP rights (e.g., 'lrws'), where each character
@@ -1217,14 +1262,15 @@ if (!class_exists('Hm_IMAP')) {
             $permission_map = [
                 'l' => 'Lookup',
                 'r' => 'Read',
-                's' => 'See',
+                's' => 'Keep Seen',
                 'w' => 'Write',
                 'i' => 'Insert',
                 'p' => 'Post',
-                'k' => 'Administer',
+                'k' => 'Create Mailbox',
                 'x' => 'Delete Mailbox',
-                't' => 'Take',
-                'e' => 'Examine',
+                't' => 'Delete Messages',
+                'e' => 'Expunge',
+                'a' => 'Administer',
                 'c' => 'Create',
                 'd' => 'Delete'
             ];

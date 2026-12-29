@@ -585,7 +585,10 @@ function preFetchMessageContent(msgPart, uid, path) {
     if (Hm_Utils.get_from_local_storage(getMessageStorageKey(uid, path))) {
         return;
     }
-    const detail = Hm_Utils.parse_folder_path(path, 'imap');
+    const detail = Hm_Utils.parse_folder_path(path);
+    if (!detail || detail.type !== 'imap') {
+        return;
+    }
     Hm_Ajax.request([
         {'name': 'hm_ajax_hook', 'value': 'ajax_imap_message_content'},
         {'name': 'imap_msg_uid', 'value': uid},
@@ -723,6 +726,38 @@ var expand_imap_folders = function(element) {
     return false;
 };
 
+/**
+ * Fetches and appends the "Custom actions" dropdown for the current message.
+ * Kept separate from get_message_content() because custom actions may change
+ * independently of the cached message response.
+ *
+ * @param {Object} detail - IMAP message details.
+ * @param {string} detail.server_id - IMAP server ID.
+ * @param {string} detail.folder - IMAP folder containing the message.
+ * @param {string|number} uid - IMAP message UID.
+ */
+function loadMessageCustomActions(detail, uid) {
+    if (!detail || detail.type !== 'imap' || !uid) {
+        return;
+    }
+    Hm_Ajax.request(
+        [
+            {'name': 'hm_ajax_hook', 'value': 'ajax_message_custom_actions'},
+            {'name': 'imap_server_id', 'value': detail.server_id},
+            {'name': 'imap_msg_uid', 'value': uid},
+            {'name': 'folder', 'value': detail.folder}
+        ],
+        function(res) {
+            localStorage.setItem("message_page_custom_actions_res", JSON.stringify(res));
+            if (res.message_custom_actions) {
+                $("#extra-header-buttons").append(res.message_custom_actions);
+            }
+        },
+        [],
+        true
+    );
+}
+
 var get_message_content = function(msg_part, uid, list_path, listParent, detail, callback, noupdate) {
     if (!uid) {
         uid = $('.msg_uid').val();
@@ -741,8 +776,12 @@ var get_message_content = function(msg_part, uid, list_path, listParent, detail,
             $('.msg_text').append(res.msg_parts);
 
             if (res.new_filter) {
-              $("#extra-header-buttons").append(res.new_filter);
+                $("#extra-header-buttons").append(res.new_filter);
             }
+
+            // Custom actions are fetched separately since they may change without the message changing.
+            loadMessageCustomActions(detail, uid);
+
             document.title = $('.msg_text .small_header').first().text();
             imap_message_view_finished(uid, detail, listParent);
 
@@ -909,7 +948,7 @@ var imap_message_view_finished = function(msg_uid, detail, listParent, skip_link
     $('#show_message_source').on("click", function(e) {
         e.preventDefault();
         const detail = Hm_Utils.parse_folder_path(getListPathParam(), 'imap');
-        window.open(`?page=message_source&imap_msg_uid=${getMessageUidParam()}&imap_server_id=${detail.server_id}&imap_folder=${detail.folder}`);
+        window.open(`?page=message_source&imap_msg_uid=${getMessageUidParam()}&imap_server_id=${detail.server_id}&imap_folder=${detail.folder}`, '_blank', 'noopener');
     });
     $(document).on('click', '#unblock_sender', function(e) {
         e.preventDefault();
@@ -1564,20 +1603,26 @@ $(document).on('click', '.edit-permission', function(e) {
     $('#email').val(email);
     $('#identifierUser').prop('checked', true);
 
+    const rightCodes = {
+        Lookup: 'l',
+        Read: 'r',
+        'Keep Seen': 's',
+        Write: 'w',
+        Insert: 'i',
+        Post: 'p',
+        'Create Mailbox': 'k',
+        'Delete Mailbox': 'x',
+        'Delete Messages': 't',
+        Expunge: 'e',
+        Administer: 'a',
+        Create: 'c',
+        Delete: 'd'
+    };
+    const selectedRights = new Set(permissions.split(',').map(permission => rightCodes[permission.trim()]));
+    $('#shareForm .acl-right-option').each(function() {
+        $(this).prop('checked', selectedRights.has($(this).val()));
+    });
 
-    // Uncheck all permissions initially
-    $('#accessRead').prop('checked', false);
-    $('#accessWrite').prop('checked', false);
-    $('#accessDelete').prop('checked', false);
-    $('#accessOther').prop('checked', false);
-
-    // Map the permissions string to checkboxes
-    if (permissions.includes('Read')) $('#accessRead').prop('checked', true);
-    if (permissions.includes('Write')) $('#accessWrite').prop('checked', true);
-    if (permissions.includes('Delete')) $('#accessDelete').prop('checked', true);
-    if (permissions.includes('Administer') || permissions.includes('Other')) $('#accessOther').prop('checked', true);
-
-    // Show the form for editing
     $('#shareFolderModal').modal('show');
 });
 
@@ -1595,13 +1640,12 @@ $(document).on('submit', '#shareForm', function(e) {
         identifier = 'guests';
     }
 
-    let permissions = '';
-    if ($('#accessRead').is(':checked')) permissions += 'r';
-    if ($('#accessWrite').is(':checked')) permissions += 'w';
-    if ($('#accessDelete').is(':checked')) permissions += 'd';
-    if ($('#accessOther').is(':checked')) permissions += 'a';
+    let permissionRights = '';
+    $('#shareForm .acl-right-option:checked').each(function() {
+        permissionRights += $(this).val();
+    });
     // If no permissions are selected, call DELETEACL elser call SETACL
-    const action = permissions === '' ? 'remove' : 'add';
+    const action = permissionRights === '' ? 'remove' : 'add';
     Hm_Ajax.request(
         [
           { name: 'hm_ajax_hook', value: 'ajax_share_folders' },
@@ -1609,7 +1653,7 @@ $(document).on('submit', '#shareForm', function(e) {
           { name: 'identifier', value: identifier },
           { name: 'imap_folder', value: folder },
           { name: 'action', value: action },
-          { name: 'permissions', value: permissions },
+          { name: 'permissions', value: permissionRights },
         ],
         function (res) {
             if(res.ajax_imap_folders_permissions) {

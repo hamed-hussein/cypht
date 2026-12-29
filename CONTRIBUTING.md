@@ -62,11 +62,11 @@ git checkout -b fix-issue-123-description
 
 **Code **
 
-This is the core development phase where you implement your change. Before writing a line of code, take a moment to explore Cypht's architecture and code style.
+This is the core development phase where you implement your change. Before writing a line of code, take a moment to explore Cypht's architecture and [coding style](CODING_STYLE.md).
 
 Make changes that are minimal and specific to the issue you are solving. Avoid unnecessary refactoring or style changes in unrelated code.
 
-Match the existing code style (indentation, bracket placement, naming conventions for variables and functions). This makes your code feel like a natural part of the project.
+Apply the recommendations in the coding style guide to new and modified code. Avoid reformatting unrelated code.
 
 Add clear comments for complex logic, but strive to write code that is self-documenting through good variable and function names.
 
@@ -91,6 +91,12 @@ Example:
 - **Test with Different Configurations**: If possible, test with different mail servers to ensure robustness.
 
 **Write Automated tests (for the new feature... if possible)**
+
+When an automated test protects an externally observable, security, privacy,
+data-protection, or project-process requirement, record its normalized cases in
+[docs/policy-cases.json](docs/policy-cases.json). See
+[docs/policy-cases.md](docs/policy-cases.md) for the decision rule and the
+required case format. Internal implementation tests do not need a policy entry.
 
 6. Run automated tests (if possible)
 

@@ -138,15 +138,31 @@
       <file>./lib/js_libs.php</file>
       <file>./lib/repository.php</file>
       <file>./lib/version.php</file>
+      <file>./lib/installer.php</file>
+      <file>./lib/web_installer.php</file>
       <file>./lib/logging.php</file>
+      <file>./lib/tls.php</file>
       <file>./lib/output_debug.php</file>
     </testsuite>
     <!--<testsuite name="modules_imap">
             <file>./modules/imap/hm-imap.php</file>
         </testsuite>-->
+    <testsuite name="modules_imap_bodystructure">
+      <file>./modules/imap/bodystructure.php</file>
+    </testsuite>
+    <testsuite name="modules_imap_acl">
+      <file>./modules/imap/acl.php</file>
+    </testsuite>
+    <testsuite name="modules_imap_functions">
+      <file>./modules/imap/functions.php</file>
+    </testsuite>
+    <testsuite name="modules_imap_shared_folders">
+      <file>./modules/imap/shared_folders.php</file>
+    </testsuite>
     <testsuite name="modules_core">
       <file>./modules/core/modules.php</file>
       <file>./modules/core/functions.php</file>
+      <file>./modules/core/server_target.php</file>
       <file>./modules/core/message_functions.php</file>
       <file>./modules/core/message_list_functions.php</file>
       <file>./modules/core/handler_modules.php</file>
@@ -158,12 +174,26 @@
       <file>./modules/saved_searches/functions.php</file>
       <file>./modules/saved_searches/class.php</file>
     </testsuite>
+    <testsuite name="modules_nux">
+      <file>./modules/nux/functions.php</file>
+    </testsuite>
     <testsuite name="modules_sievefilters">
       <file>./modules/sievefilters/functions.php</file>
       <file>./modules/sievefilters/handler_modules.php</file>
+      <file>./modules/sievefilters/output_modules.php</file>
+      <file>./modules/sievefilters/custom_actions_handlers.php</file>
+      <file>./modules/sievefilters/custom_actions_outputs.php</file>
+      <file>./modules/sievefilters/automatic_actions_handlers.php</file>
+      <file>./modules/sievefilters/automatic_actions_outputs.php</file>
+    </testsuite>
+    <testsuite name="modules_smtp">
+      <file>./modules/smtp/handler_modules.php</file>
     </testsuite>
     <testsuite name="modules_brute_force">
       <file>./modules/brute_force/handler_modules.php</file>
+    </testsuite>
+    <testsuite name="modules_2fa">
+      <file>./modules/2fa/handler_modules.php</file>
     </testsuite>
     <testsuite name="modules_local_contacts">
       <file>./modules/local_contacts/local_contacts.php</file>
@@ -174,6 +204,9 @@
     </testsuite>
     <testsuite name="modules_ldap_contacts">
       <file>./modules/ldap_contacts/ldap_contacts.php</file>
+    </testsuite>
+    <testsuite name="modules_smtp">
+      <file>./modules/smtp/attachment_chunks.php</file>
     </testsuite>
     <testsuite name="mta_sts">
       <file>./mta_sts.php</file>

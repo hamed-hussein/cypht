@@ -512,7 +512,7 @@ class Hm_Output_header_css extends Hm_Output_Module {
             $res .= '<link href="' . WEB_ROOT . 'modules/themes/assets/default/css/default.css?v=' . CACHE_ID . '" media="all" rel="stylesheet" type="text/css" />';
         }
         if (DEBUG_MODE) {
-            $res .= '<link href="'.WEB_ROOT.'vendor/twbs/bootstrap-icons/font/bootstrap-icons.css" rel="stylesheet" type="text/css" />';
+            $res .= get_js_libs_css(explode(',', $this->get('router_js_exclude_deps', '')));
             foreach (glob(APP_PATH.'modules'.DIRECTORY_SEPARATOR.'**', GLOB_ONLYDIR | GLOB_MARK) as $name) {
                 $rel_name = str_replace(APP_PATH, '', $name);
                 $mod = str_replace(array('modules', DIRECTORY_SEPARATOR), '', $rel_name);
@@ -520,7 +520,6 @@ class Hm_Output_header_css extends Hm_Output_Module {
                     $res .= '<link href="'.WEB_ROOT.sprintf("%ssite.css", $rel_name).'" media="all" rel="stylesheet" type="text/css" />';
                 }
             }
-            $res .= '<link href="'.WEB_ROOT.'third_party/nprogress.css" media="all" rel="stylesheet" type="text/css" />';
         }
         else {
             $res .= '<link href="'.WEB_ROOT.'site.css?v='.CACHE_ID.'" ';
@@ -732,7 +731,7 @@ class Hm_Output_start_settings_form extends Hm_Output_Module {
      */
     protected function output() {
         return '<div class="user_settings px-0"><div class="content_title px-3">'.$this->trans('Site Settings').'</div>'.
-            '<form method="POST"><input type="hidden" name="hm_page_key" value="'.$this->html_safe(Hm_Request_Key::generate()).'" />'.
+            '<form method="POST" id="site_settings_form"><input type="hidden" name="hm_page_key" value="'.$this->html_safe(Hm_Request_Key::generate()).'" />'.
             '<div class="px-3"><table class="settings_table table table-borderless"><colgroup>'.
             '<col class="label_col"><col class="setting_col"></colgroup>';
     }
@@ -1823,7 +1822,8 @@ class Hm_Output_modals extends Hm_Output_Module {
         $share_folder_modal .= '<div>';
         $share_folder_modal .= '<input type="radio" name="identifier" value="user" id="identifierUser" checked>';
         $share_folder_modal .= '<label for="identifierUser">'.$this->trans('User').':</label>';
-        $share_folder_modal .= '<input type="text" class="form-control d-inline-block" id="email" name="email" required placeholder="Enter email">';
+        $share_folder_modal .= '<input type="text" class="form-control d-inline-block" id="email" name="email" aria-describedby="shareIdentifierHelp" required placeholder="Enter email">';
+        $share_folder_modal .= '<div id="shareIdentifierHelp" class="form-text mb-2">'.$this->trans('The recipient must be recognized by your mail server and able to access it. Sharing does not automatically add the folder to an account with another provider.').'</div>';
         $share_folder_modal .= '</div>';
         $share_folder_modal .= '<div>';
         $share_folder_modal .= '<input type="radio" name="identifier" value="all" id="identifierAll">';
@@ -1840,21 +1840,56 @@ class Hm_Output_modals extends Hm_Output_Module {
         $share_folder_modal .= '<div class="col-12">';
         $share_folder_modal .= '<label class="form-label">'.$this->trans('Access Rights').'</label>';
         $share_folder_modal .= '<div>';
-        $share_folder_modal .= '<input type="checkbox" name="access_read" id="accessRead" checked>';
+        $share_folder_modal .= '<input type="checkbox" class="acl-right-option" id="accessLookup" value="l">';
+        $share_folder_modal .= '<label for="accessLookup">'.$this->trans('Lookup').'</label>';
+        $share_folder_modal .= '</div>';
+        $share_folder_modal .= '<div>';
+        $share_folder_modal .= '<input type="checkbox" class="acl-right-option" id="accessRead" value="r" checked>';
         $share_folder_modal .= '<label for="accessRead">'.$this->trans('Read').'</label>';
         $share_folder_modal .= '</div>';
         $share_folder_modal .= '<div>';
-        $share_folder_modal .= '<input type="checkbox" name="access_write" id="accessWrite">';
+        $share_folder_modal .= '<input type="checkbox" class="acl-right-option" id="accessKeepSeen" value="s">';
+        $share_folder_modal .= '<label for="accessKeepSeen">'.$this->trans('Keep Seen').'</label>';
+        $share_folder_modal .= '</div>';
+        $share_folder_modal .= '<div>';
+        $share_folder_modal .= '<input type="checkbox" class="acl-right-option" id="accessWrite" value="w">';
         $share_folder_modal .= '<label for="accessWrite">'.$this->trans('Write').'</label>';
         $share_folder_modal .= '</div>';
         $share_folder_modal .= '<div>';
-        $share_folder_modal .= '<input type="checkbox" name="access_delete" id="accessDelete">';
-        $share_folder_modal .= '<label for="accessDelete">'.$this->trans('Delete').'</label>';
+        $share_folder_modal .= '<input type="checkbox" class="acl-right-option" id="accessInsert" value="i">';
+        $share_folder_modal .= '<label for="accessInsert">'.$this->trans('Insert').'</label>';
         $share_folder_modal .= '</div>';
         $share_folder_modal .= '<div>';
-        $share_folder_modal .= '<input type="checkbox" name="access_other" id="accessOther">';
-        $share_folder_modal .= '<label for="accessOther">'.$this->trans('Other').'</label>';
+        $share_folder_modal .= '<input type="checkbox" class="acl-right-option" id="accessPost" value="p">';
+        $share_folder_modal .= '<label for="accessPost">'.$this->trans('Post').'</label>';
         $share_folder_modal .= '</div>';
+        $share_folder_modal .= '<div>';
+        $share_folder_modal .= '<input type="checkbox" class="acl-right-option" id="accessCreateMailbox" value="k">';
+        $share_folder_modal .= '<label for="accessCreateMailbox">'.$this->trans('Create Mailbox').'</label>';
+        $share_folder_modal .= '</div>';
+        $share_folder_modal .= '<div>';
+        $share_folder_modal .= '<input type="checkbox" class="acl-right-option" id="accessDeleteMailbox" value="x">';
+        $share_folder_modal .= '<label for="accessDeleteMailbox">'.$this->trans('Delete Mailbox').'</label>';
+        $share_folder_modal .= '</div>';
+        $share_folder_modal .= '<div>';
+        $share_folder_modal .= '<input type="checkbox" class="acl-right-option" id="accessDeleteMessages" value="t">';
+        $share_folder_modal .= '<label for="accessDeleteMessages">'.$this->trans('Delete Messages').'</label>';
+        $share_folder_modal .= '</div>';
+        $share_folder_modal .= '<div>';
+        $share_folder_modal .= '<input type="checkbox" class="acl-right-option" id="accessExpunge" value="e">';
+        $share_folder_modal .= '<label for="accessExpunge">'.$this->trans('Expunge').'</label>';
+        $share_folder_modal .= '</div>';
+        $share_folder_modal .= '<div>';
+        $share_folder_modal .= '<input type="checkbox" class="acl-right-option" id="accessAdminister" value="a">';
+        $share_folder_modal .= '<label for="accessAdminister">'.$this->trans('Administer').'</label>';
+        $share_folder_modal .= '</div>';
+        $share_folder_modal .= '<div>';
+        $share_folder_modal .= '<input type="checkbox" class="acl-right-option" id="accessCreate" value="c">';
+        $share_folder_modal .= '<label for="accessCreate">'.$this->trans('Create').'</label>';
+        $share_folder_modal .= '</div>';
+        $share_folder_modal .= '<div>';
+        $share_folder_modal .= '<input type="checkbox" class="acl-right-option" id="accessDelete" value="d">';
+        $share_folder_modal .= '<label for="accessDelete">'.$this->trans('Delete').'</label>';
         $share_folder_modal .= '</div>';
         $share_folder_modal .= '</div>';
 
@@ -2644,5 +2679,4 @@ class Hm_Output_version_upgrade_checker extends Hm_Output_Module {
         ';
     }
 }
-
 

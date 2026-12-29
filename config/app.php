@@ -255,6 +255,17 @@ return [
     'disable_origin_check' => env('DISABLE_ORIGIN_CHECK', false),
 
     /*
+    | ---------------------
+    | Disable version check
+    | ---------------------
+    |
+    | Change this to true to skip the api.github.com release check, e.g. on
+    | networks without Internet access.
+    |
+    */
+    'disable_version_check' => env('DISABLE_VERSION_CHECK', false),
+
+    /*
     | -----------
     | Admin Users
     | -----------
@@ -568,6 +579,33 @@ return [
     | Images" that will reload the message part with external images visible.
     */
     'allow_external_image_sources' => env('ALLOW_EXTERNAL_IMAGE_SOURCES', false),
+
+    /*
+    | --------------------------
+    | User-added server networks
+    | --------------------------
+    |
+    | Applies when a logged-in user adds an IMAP, SMTP, JMAP, EWS, or Sieve
+    | server (not IMAP_AUTH_SERVER, Redis, or Memcached). Public hosts are
+    | always allowed. Internal hosts (RFC1918, IPv6 unique-local, loopback,
+    | localhost, and other non-public addresses that are not link-local) are
+    | allowed only when allow_internal_servers is true. Link-local addresses
+    | (169.254.0.0/16 and fe80::/10), including cloud instance metadata, are
+    | always denied. Set allow_internal_servers to true for private-network
+    | or localhost mail. Ports are not restricted.
+    */
+    'allow_internal_servers' => env('ALLOW_INTERNAL_SERVERS', false),
+
+    /*
+    | ------------------
+    | Enable AMP email
+    | ------------------
+    |
+    | AMP email requires loading its JavaScript runtime from cdn.ampproject.org.
+    | Enable this only if you trust that external runtime to execute in the
+    | sandboxed AMP email viewer.
+    */
+    'enable_amp_email' => env('ENABLE_AMP_EMAIL', false),
 
     /*
     | ------------------

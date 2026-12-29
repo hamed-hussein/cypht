@@ -120,9 +120,29 @@ class Hm_Output_filter_message_body extends Hm_Output_Module {
             if (array_key_exists('envelope', $struct) && is_array($struct['envelope']) && count($struct['envelope']) > 0) {
                 $txt .= format_imap_envelope($struct['envelope'], $this);
             }
-            if (isset($struct['subtype']) && mb_strtolower($struct['subtype']) == 'html') {
+            $subtype = isset($struct['subtype']) ? mb_strtolower($struct['subtype']) : '';
+            $msgText = $this->get('msg_text');
+            $enable_amp_email = $this->get('enable_amp_email', false);
+            $has_amp_part = false;
+            $msg_struct = $this->get('msg_struct', array());
+            array_walk_recursive($msg_struct, function ($value, $key) use (&$has_amp_part) {
+                if ($key === 'subtype' && mb_strtolower((string) $value) === 'x-amp-html') {
+                    $has_amp_part = true;
+                }
+            });
+            if (! $enable_amp_email && $has_amp_part) {
+                $txt .= '<div class="amp_email_notice">' . $this->trans('This email contains AMP content, but AMP support is disabled. Showing the HTML fallback.') . '</div>';
+            }
+            if ($subtype == 'html' || $subtype == 'x-amp-html') {
                 $allowed = $this->get('header_allow_images');
-                $msgText = $this->get('msg_text');
+                if ($subtype == 'x-amp-html' && $enable_amp_email) {
+                    if (! $allowed) {
+                        $txt .= '<div class="amp_email_notice">' . $this->trans('This message uses AMP for Email. Remote content is blocked until external resources are allowed.') . '</div>';
+                    }
+                    $txt .= format_amp_email($msgText);
+                    $this->out('msg_text', $txt . '</div>');
+                    return;
+                }
                 $blocked_remote_resources = count_blocked_remote_email_css_resources($msgText);
                 // Everything in the message starting with src="http:// or src="https:// or src='http:// or src='https://
                 $externalResRegexp = '/src="(https?:\/\/[^"]*)"|src=\'(https?:\/\/[^\']*)\'/i';
@@ -345,6 +365,10 @@ class Hm_Output_filter_message_headers extends Hm_Output_Module {
                                 $value = str_replace('\\', '', $value);
                                 $new_value = array();
                                 foreach (explode(' ', $value) as $v) {
+                                    // Keywords servers set on their own, Dovecot 2.4 does by default
+                                    if (in_array(mb_strtolower(trim($v)), array('$hasattachment', '$hasnoattachment'))) {
+                                        continue;
+                                    }
                                     $new_value[] = $this->trans(trim($v));
                                 }
                                 $value = implode(', ', $new_value);
@@ -500,6 +524,7 @@ class Hm_Output_filter_message_headers extends Hm_Output_Module {
                     if(!in_array($sender, $existing_emails)){
                         $txt .= '<div class="dropdown d-inline-block"><a class="block_sender_link hlink dropdown-toggle text-decoration-none btn btn-sm btn-outline-danger '.($domain_blocked || $sender_blocked ? '" id="unblock_sender" data-target="'.($domain_blocked? 'domain':'sender').'"' : '"').' href="#" aria-labelledby="dropdownMenuBlockSender" data-bs-toggle="dropdown"><i class="bi bi-lock-fill"></i> <span id="filter_block_txt">'.$this->trans($domain_blocked ? 'Unblock Domain' : ($sender_blocked ? 'Unblock Sender' : 'Block Sender')).'</span></a>';
                         $txt .= block_filter_dropdown($this);
+                        $txt .= '</div>';
                     }
                 } else {
                     $txt .= '<span class="text-decoration-none btn btn-sm btn-outline-danger" data-bs-toogle="tooltip" title="This functionality requires the email server support &quot;Sieve&quot; technology which is not provided. Contact your email provider to fix it or enable it if supported."><i class="bi bi-lock-fill"></i> <span id="filter_block_txt">'.$this->trans('Block Sender').'</span></span>';
@@ -507,7 +532,7 @@ class Hm_Output_filter_message_headers extends Hm_Output_Module {
             }
             $txt .= '<a class="hlink text-decoration-none btn btn-sm btn-outline-secondary" id="show_message_source" href="#">' . $this->trans('Show Source') . '</a>';
 
-            $txt .= '<span id="extra-header-buttons" class="d-flex gap-2">'. $this->get('extra_header_buttons', '') . '</span></div>';
+            $txt .= '<span id="extra-header-buttons" class="d-flex gap-2">'. $this->get('extra_header_buttons', '') . '</span>';
             $txt .= '<input type="hidden" class="move_to_type" value="" />';
             $txt .= '<input type="hidden" class="move_to_string1" value="'.$this->trans('Move to ...').'" />';
             $txt .= '<input type="hidden" class="move_to_string2" value="'.$this->trans('Copy to ...').'" />';
@@ -539,7 +564,7 @@ class Hm_Output_display_configured_imap_servers extends Hm_Output_Module {
             return '';
         }
 
-        $res = '<div class="subtitle mt-4 fw-bold">'.$this->trans('IMAP and JMAP Servers').'</div>';
+        $res = '<div class="subtitle mt-4 fw-bold"><i class="bi bi-envelope-at-fill me-2"></i>'.$this->trans('IMAP and JMAP Servers').'</div>';
         foreach ($list as $index => $vals) {
             $server_id = $vals['id'];
             $type = 'IMAP';
@@ -1468,6 +1493,13 @@ class Hm_Output_stepper_setup_server_imap extends Hm_Output_Module {
                                 </label>
                             </div>
                         </div>
+                      </div>
+                      <div class="form-check mt-2">
+                          <input class="form-check-input" type="checkbox" id="srv_setup_stepper_imap_allow_insecure" name="srv_setup_stepper_imap_allow_insecure" value="1">
+                          <label class="form-check-label" for="srv_setup_stepper_imap_allow_insecure">
+                            '.$this->trans('Accept an invalid certificate').'
+                          </label>
+                          <div class="form-text">'.$this->trans('Leave this off unless the server uses a self-signed or private certificate.').'</div>
                       </div>
                    ';
 

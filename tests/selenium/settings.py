@@ -7,6 +7,7 @@ from selenium.webdriver.support.ui import Select, WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import NoSuchElementException
 from selenium.common.exceptions import StaleElementReferenceException
+from selenium.common.exceptions import WebDriverException
 import time
 
 class SettingsHelpers(WebTest):
@@ -37,13 +38,27 @@ class SettingsHelpers(WebTest):
         self.by_name('save_settings').click()
         self.wait_with_folder_list()
         self.safari_workaround()
-        WebDriverWait(self.driver, 60).until(EC.staleness_of(alert_message))
+        WebDriverWait(self.driver, 60).until(self._element_is_gone(alert_message))
         ignored_exceptions=(NoSuchElementException,StaleElementReferenceException,)
         _ = WebDriverWait(self.driver, 60, ignored_exceptions=ignored_exceptions).until(
             EC.presence_of_element_located((By.CLASS_NAME, 'sys_messages'))
         )
         alert_message = self.by_class('sys_messages')
         assert alert_message.text.strip() == 'Settings updated'
+
+    def _element_is_gone(self, element):
+        """Same check as EC.staleness_of, plus Chrome 156's inspector error for a detached node."""
+        def _predicate(_driver):
+            try:
+                element.is_enabled()
+                return False
+            except StaleElementReferenceException:
+                return True
+            except WebDriverException as exc:
+                if 'does not belong to the document' in str(exc):
+                    return True
+                raise
+        return _predicate
 
     def settings_section(self, section):
         WebDriverWait(self.driver, 60).until(EC.presence_of_element_located((By.CSS_SELECTOR, '.settings')))
@@ -116,6 +131,54 @@ class SettingsTests(SettingsHelpers):
         self.wait_on_class('settings_table')
         print(self.by_class('content_title').text)
         assert self.by_class('content_title').text == 'Site Settings'
+
+    def stale_tab_preserves_other_settings_test(self):
+        first_tab = self.driver.current_window_handle
+        url = self.driver.current_url
+        unread = self.by_name('unread_per_source').get_attribute('value')
+        flagged = self.by_name('flagged_per_source').get_attribute('value')
+        icons = self.by_name('show_list_icons').is_selected()
+        new_unread = '41' if unread != '41' else '42'
+        new_flagged = '43' if flagged != '43' else '44'
+        second_tab = None
+
+        try:
+            self.driver.switch_to.new_window('tab')
+            second_tab = self.driver.current_window_handle
+            self.go(url)
+            self.wait_on_class('settings_table')
+
+            self.driver.switch_to.window(first_tab)
+            self.driver.execute_script(
+                "arguments[0].value = arguments[1]; arguments[2].checked = arguments[3];",
+                self.by_name('unread_per_source'), new_unread, self.by_name('show_list_icons'), not icons
+            )
+            self.save_settings()
+
+            self.driver.switch_to.window(second_tab)
+            self.driver.execute_script("arguments[0].value = arguments[1];",
+                                       self.by_name('flagged_per_source'), new_flagged)
+            self.save_settings()
+            assert self.by_name('unread_per_source').get_attribute('value') == new_unread
+            assert self.by_name('flagged_per_source').get_attribute('value') == new_flagged
+            assert self.by_name('show_list_icons').is_selected() != icons
+        finally:
+            if second_tab:
+                self.driver.switch_to.window(second_tab)
+                self.driver.close()
+            self.driver.switch_to.window(first_tab)
+            self.go(url)
+            self.wait_on_class('settings_table')
+            needs_restore = (self.by_name('unread_per_source').get_attribute('value') != unread or
+                             self.by_name('flagged_per_source').get_attribute('value') != flagged or
+                             self.by_name('show_list_icons').is_selected() != icons)
+            if needs_restore:
+                self.driver.execute_script(
+                    "arguments[0].value = arguments[1]; arguments[2].value = arguments[3]; arguments[4].checked = arguments[5];",
+                    self.by_name('unread_per_source'), unread, self.by_name('flagged_per_source'), flagged,
+                    self.by_name('show_list_icons'), icons
+                )
+                self.save_settings()
 
     def list_style_test(self):
         self.dropdown_test('general_setting', 'list_style', 'email_style', 'news_style')
@@ -239,6 +302,7 @@ if __name__ == '__main__':
 
         # general options
         'load_settings_page',
+        'stale_tab_preserves_other_settings_test',
         'mail_format_test',
         'theme_test',
         'list_style_test',

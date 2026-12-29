@@ -385,29 +385,52 @@ function get_oauth2_data($config) {
 }}
 
 /**
+ * Get the Oauth2 client settings for an IMAP or SMTP server
+ * @subpackage core/functions
+ * @param array $server server details
+ * @param object $config site config object
+ * @return array client settings, empty if the server does not use a known provider
+ */
+if (!hm_exists('getOauth2ServerDetails')) {
+function getOauth2ServerDetails($server, $config) {
+    $oauth2Data = get_oauth2_data($config);
+    if (!empty($server['oauth2_provider']) && !empty($oauth2Data[$server['oauth2_provider']])) {
+        return $oauth2Data[$server['oauth2_provider']];
+    }
+    // Servers added before oauth2_provider was recorded
+    switch ($server['server'] ?? '') {
+        case 'imap.gmail.com':
+        case 'smtp.gmail.com':
+            return $oauth2Data['gmail'];
+        case 'imap-mail.outlook.com':
+        case 'smtp-mail.outlook.com':
+            return $oauth2Data['outlook'];
+        case 'imap-mail.office365.com':
+            return $oauth2Data['office365'];
+        case 'outlook.office365.com':
+        case 'smtp.office365.com':
+            // Outlook.com and Office365 accounts use the same hosts
+            if (!empty($oauth2Data['outlook']['client_id'])) {
+                return $oauth2Data['outlook'];
+            }
+            return $oauth2Data['office365'];
+    }
+    return [];
+}}
+
+/**
  * Process user input for a site setting and prep it to be saved
  * @subpackage core/functions
  * @param string $type the name of the setting
  * @param object $handler hm hanndler module object
  * @param function $callback a function to sanitize the submitted value
  * @param mixed $default a default to use if callback is not submitted
- * @param bool $checkbox true if this is a checkbox setting
+ * @param bool $checkbox retained for compatibility with existing callers
  * @return void
  */
 if (!hm_exists('process_site_setting')) {
 function process_site_setting($type, $handler, $callback=false, $default=false, $checkbox=false) {
-    if ($checkbox) {
-        list($success, $form) = $handler->process_form(array('save_settings'));
-        if (array_key_exists($type, $handler->request->post)) {
-            $form = array($type => $handler->request->post[$type]);
-        }
-        else {
-            $form = array($type => false);
-        }
-    }
-    else {
-        list($success, $form) = $handler->process_form(array('save_settings', $type));
-    }
+    list($success, $form) = $handler->process_form(array('save_settings', $type));
     $new_settings = $handler->get('new_user_settings', array());
     $settings = $handler->get('user_settings', array());
 
@@ -982,4 +1005,3 @@ function decode_logout_back_query($encoded) {
     }
     return $safe;
 }}
-

@@ -36,6 +36,26 @@ if (!hm_exists('get_script_modal_content')) {
     }
 }
 
+if (!hm_exists('get_classic_filter_modal_actions_content')) {
+    function get_classic_filter_modal_actions_content()
+    {
+        return '<div class="p-3">
+            <div class="d-flex">
+                <div class="col-sm-10">
+                    <h4 class="mt-0">Actions</h4>
+                    </div>
+                </div>
+                <div class="sieve-filter-actions-block d-block mt-3 table-responsive">
+                    <table class="filter_actions_modal_table table">
+                    </table>
+                    <div class="flex-grow-1 text-end">
+                        <button class="filter_modal_add_action_btn btn btn-sm border btn-primary"><i class="bi bi-plus-lg me-1"></i> Add Action</button>
+                    </div>
+                </div>
+            </div>';
+    }
+}
+
 
 if (!hm_exists('get_classic_filter_modal_content')) {
     function get_classic_filter_modal_content()
@@ -67,20 +87,7 @@ if (!hm_exists('get_classic_filter_modal_content')) {
                     </div>
                 </div>
                 <hr/>
-                <div class="p-3">
-                    <div class="d-flex">
-                        <div class="col-sm-10">
-                            <h4 class="mt-0">Actions</h4>
-                        </div>
-                    </div>
-                    <div class="sieve-filter-actions-block d-block mt-3 table-responsive">
-                        <table class="filter_actions_modal_table table">
-                        </table>
-                        <div class="flex-grow-1 text-end">
-                            <button class="filter_modal_add_action_btn btn btn-sm border btn-primary"><i class="bi bi-plus-lg me-1"></i> Add Action</button>
-                        </div>
-                    </div>
-                </div>
+                '.get_classic_filter_modal_actions_content().'
                 <hr/>
                 <div class="p-3">
                     <div class="d-flex">
@@ -106,14 +113,18 @@ if (!hm_exists('get_mailbox_filters')) {
         try {
             $client = $factory->init($user_config, $mailbox, in_array(mb_strtolower('nux'), $site_config->get_modules(true), true));
             $scripts = [];
+            $has_main_script = false;
             foreach ($client->listScripts() as $script) {
-                if (mb_strstr($script, 'cypht')) {
+                if ($script === 'main_script') {
+                    $has_main_script = true;
+                }
+                if (!in_array($script, ['main_script', 'blocked_senders'], true)) {
                     $scripts[] = $script;
                 }
             }
         } catch (Exception $e) {
             Hm_Msgs::add("Sieve: {$e->getMessage()}", "danger");
-            return ['count' => 0, 'list' => ''];
+            return ['count' => 0, 'list' => '', 'managed' => true];
         }
 
         $scripts_sorted = [];
@@ -126,9 +137,10 @@ if (!hm_exists('get_mailbox_filters')) {
                 $base_class = 'filter';
             }
             else {
+                // Script created outside Cypht
+                $scripts_sorted[$script_name] = PHP_INT_MAX;
                 continue;
             }
-            $parsed_name = str_replace('_', ' ', $exp_name[0]);
             $scripts_sorted[$script_name] = $exp_name[sizeof($exp_name) - 2];
         }
         asort($scripts_sorted);
@@ -136,6 +148,34 @@ if (!hm_exists('get_mailbox_filters')) {
         $script_list = '';
         foreach ($scripts_sorted as $script_name => $sc) {
             $exp_name = explode('-', $script_name);
+            $base_class = end($exp_name) == 'cyphtfilter' ? 'filter' : 'script';
+            if ($sc === PHP_INT_MAX) {
+                $is_disabled = strpos($script_name, 'sdisabled_') === 0;
+                $ext_name = $is_disabled ? substr($script_name, strlen('sdisabled_')) : $script_name;
+                $attrs = 'script_name_parsed="' . htmlspecialchars($ext_name) . '" priority="0" imap_account="' . htmlspecialchars($mailbox['name']) . '" script_name="' . htmlspecialchars($script_name) . '"';
+                $script_list .= '
+            <tr>
+                <td>0</td>
+                <td>' . htmlspecialchars($ext_name) . '</td>
+                <td>
+                    <span class="form-switch">
+                        <input ' . $attrs . ' class="toggle_filter form-check-input" type="checkbox" role="switch" name="script_state"' . ($is_disabled ? '' : ' checked') . '>
+                    </span>
+                    <a href="#" ' . $attrs . ' sieve_extensions=\'' . htmlspecialchars(json_encode($mailbox['sieve_extensions']), ENT_QUOTES) . '\' class="edit_script ps-2">
+                        <i class="bi bi-pencil-fill"></i>
+                    </a>
+                    <a href="#" ' . $attrs . ' class="delete_script ps-2">
+                        <i class="bi bi-trash3 text-danger"></i>
+                    </a>
+                </td>
+            </tr>
+            ';
+                continue;
+            }
+            $is_disabled = strpos($script_name, 'sdisabled_') === 0;
+            if ($is_disabled) {
+                $exp_name = explode('-', substr($script_name, strlen('sdisabled_')));
+            }
             $parsed_name = str_replace('_', ' ', $exp_name[0]);
 
             if (count($exp_name) > 3) {
@@ -144,22 +184,16 @@ if (!hm_exists('get_mailbox_filters')) {
             }
 
             $display_name = str_replace('_', ' ', implode('-', array_slice($exp_name, 0, count($exp_name) - 2)));
-            $checked = ' checked';
-            if (preg_match('/^s(en|dis)abled/', $display_name)) {
-                $display_name = str_replace(['senabled ', 'sdisabled '], '', $display_name);
-                if (strpos($display_name, 'sdisabled') === 0) {
-                    $checked = '';
-                }
-            }
+            $checked = $is_disabled ? '' : ' checked';
             $script_list .= '
             <tr>
                 <td>'. $exp_name[sizeof($exp_name) - 2] .'</td>
-                <td>' . str_replace('_', ' ', implode('-', array_slice($exp_name, 0, count($exp_name) - 2))) . '</td>
+                <td>' . $display_name . '</td>
                 <td>
                     <span class="form-switch">
                         <input script_name_parsed="'.$parsed_name.'" priority="'.$exp_name[sizeof($exp_name) - 2].'" imap_account="'.$mailbox['name'].'" script_name="'.$script_name.'" class="toggle_filter form-check-input" type="checkbox" role="switch" id="Check" name="script_state"'.$checked.'>
                     </span>
-                    <a href="#"  script_name_parsed="'.$parsed_name.'"  priority="'.$exp_name[sizeof($exp_name) - 2].'" sieve_extensions=\''.json_encode($mailbox['sieve_extensions']).'\' imap_account="'.$mailbox['name'].'" script_name="'.$script_name.'"  class="edit_'.$base_class.' ps-2">
+                    <a href="#"  script_name_parsed="'.$parsed_name.'"  priority="'.$exp_name[sizeof($exp_name) - 2].'" imap_account="'.$mailbox['name'].'" script_name="'.$script_name.'"  class="edit_'.$base_class.' ps-2">
                         <i class="bi bi-pencil-fill"></i>
                     </a>
                     <a href="#" script_name_parsed="'.$parsed_name.'" priority="'.$exp_name[sizeof($exp_name) - 2].'" imap_account="'.$mailbox['name'].'" script_name="'.$script_name.'" class="delete_'.$base_class.' ps-2">
@@ -169,7 +203,7 @@ if (!hm_exists('get_mailbox_filters')) {
             </tr>
             ';
         }
-        return ['count' => count($scripts), 'list' => $script_list];
+        return ['count' => count($scripts), 'list' => $script_list, 'managed' => $has_main_script];
     }
 }
 
@@ -187,9 +221,16 @@ if (!hm_exists('generate_main_script')) {
                 $has_blocked_senders = true;
             }
 
+            if (strpos($script_name, 'sdisabled_') === 0) {
+                continue;
+            }
+
             if (mb_strstr($script_name, 'cypht')) {
                 $ex_name = explode('-', $script_name);
                 $sorted_list[$script_name] = $ex_name[1];
+            } elseif ($script_name != 'blocked_senders') {
+                // Scripts created outside Cypht run first, with priority 0
+                $sorted_list[$script_name] = 0;
             }
         }
         asort($sorted_list);
@@ -645,5 +686,94 @@ if (!hm_exists('is_mailbox_linked_with_filters')) {
             return in_array($mailbox, $linked_mailboxes);
         }
         return false;
+    }
+}
+
+
+if (!hm_exists('render_custom_actions_dropdown')) {
+    /**
+     * Render the "Custom actions" dropdown markup. Shared between the message-list
+     * toolbar (checkbox-driven, $msg_context null) and the single-message page
+     * (fixed target message, $msg_context set) so the two stay visually and
+     * structurally consistent without duplicating the button-building logic.
+     *
+     * @param Hm_Output_Module $output_mod current output module (for trans())
+     * @param array $custom_actions saved custom actions for the account
+     * @param string $mailbox_name account the actions belong to
+     * @param array|null $msg_context ['server_id', 'uid', 'folder'] of the open
+     *        message when rendering the message-page variant, null otherwise
+     * @return string
+    */
+    function render_custom_actions_dropdown($output_mod, $custom_actions, $mailbox_name, $msg_context = null) {
+        $is_message_page = $msg_context !== null;
+
+        $toggle_id = $is_message_page ? 'message_custom_actions_toggle' : 'filter_message';
+        $toggle_class = $is_message_page
+            ? 'hLink text-decoration-none btn btn-sm btn-outline-secondary dropdown-toggle me-2'
+            : 'msg_custom core_msg_control btn btn-sm btn-light no_mobile border text-black-50 dropdown-toggle';
+
+        $menu_class = 'dropdown-menu custom-actions p-2' . ($is_message_page ? ' custom-actions-message' : '');
+
+        $res = '<div class="dropdown' . ($is_message_page ? ' d-inline-block' : '') . '">'
+            .   '<a class="' . $toggle_class . '" '
+            .   'id="' . $toggle_id . '" href="#" data-bs-toggle="dropdown" aria-expanded="false">'
+            .   $output_mod->trans('Custom actions')
+            .   '</a>'
+            .   '<div class="' . $menu_class . '" aria-labelledby="' . $toggle_id . '">';
+
+        $res .= '<small class="dropdown-header text-muted px-2 py-1">'
+            .  '<i class="bi bi-info-circle me-1"></i>'.$output_mod->trans('Customised actions you can apply to selected emails')
+            .  '</small>';
+
+        if (!empty($custom_actions)) {
+            $res .= '<div class="d-flex flex-column gap-1 mb-2">';
+            foreach ($custom_actions as $filter) {
+                $extra_class = $is_message_page ? ' custom_action_btn_message' : '';
+                $extra_attrs = $is_message_page
+                    ? sprintf(
+                        ' data-msg-server-id="%s" data-msg-uid="%s" data-msg-folder="%s"',
+                        htmlspecialchars($msg_context['server_id']),
+                        htmlspecialchars($msg_context['uid']),
+                        htmlspecialchars($msg_context['folder'])
+                    )
+                    : '';
+                $res .= sprintf(
+                    '<button class="custom_action_btn%s btn btn-sm btn-outline-secondary text-start" data-action-id="%s" data-imap-account="%s" data-action-name="%s" %s>'
+                    .'<i class="bi bi-play-circle me-2 text-success"></i>%s</button>',
+                    $extra_class,
+                    htmlspecialchars($filter['id']),
+                    htmlspecialchars($mailbox_name),
+                    htmlspecialchars($filter['name']),
+                    $extra_attrs,
+                    htmlspecialchars($filter['name'])
+                );
+            }
+            $res .= '</div><hr class="dropdown-divider">';
+        }
+
+        // On the message page there's no checkbox selection to build from, so this button
+        // creates a new custom action scoped to the single open message instead (mirrors
+        // "Filter similar messages" / new_sieve_filter_for_message_like_this naming).
+        $create_label = $is_message_page
+            ? $output_mod->trans('Create for message like this')
+            : $output_mod->trans('Create from Selected');
+        $create_extra_class = $is_message_page ? ' add_custom_action_message' : '';
+        $create_extra_attrs = $is_message_page
+            ? sprintf(
+                ' data-msg-server-id="%s" data-msg-uid="%s" data-msg-folder="%s"',
+                htmlspecialchars($msg_context['server_id']),
+                htmlspecialchars($msg_context['uid']),
+                htmlspecialchars($msg_context['folder'])
+            )
+            : '';
+
+        $res .= '<button class="dropdown-item add_custom_action'.$create_extra_class.' text-primary btn btn-secondary py-2" '
+                .'id="add_custom_action_button" account="'.$mailbox_name.'"'.$create_extra_attrs
+                .'>'
+                .   '<i class="bi bi-plus-circle me-2"></i>'.$create_label
+                . '</button>';
+        $res .= '</div></div>';
+
+        return $res;
     }
 }

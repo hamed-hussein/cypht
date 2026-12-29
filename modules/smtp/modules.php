@@ -264,9 +264,10 @@ class Hm_Handler_get_test_chunk extends Hm_Handler_Module {
         $resumable_identifier = trim(basename((string) ($this->request->get['resumableIdentifier'] ?? '')));
         $resumable_filename = trim(basename((string) ($this->request->get['resumableFilename'] ?? '')));
 
-        $expected_dir = $this->config->get('attachment_dir').'/chunks-'.$resumable_identifier;
-        $chunk_file = $expected_dir.'/'.$resumable_filename.'.part'.$this->request->get['resumableChunkNumber'];
-        if ($resumable_identifier !== '' && $resumable_filename !== ''
+        $user_dir = user_attachment_dir($this->config->get('attachment_dir'), $this->session->get('username', false));
+        $expected_dir = $user_dir ? $user_dir.DIRECTORY_SEPARATOR.'chunks-'.$resumable_identifier : '';
+        $chunk_file = $expected_dir !== '' ? $expected_dir.DIRECTORY_SEPARATOR.$resumable_filename.'.part'.$this->request->get['resumableChunkNumber'] : '';
+        if ($user_dir && $resumable_identifier !== '' && $resumable_filename !== ''
                 && dirname($chunk_file) === $expected_dir && file_exists($chunk_file)) {
             header("HTTP/1.0 200 Ok");
         } else {
@@ -283,11 +284,14 @@ class Hm_Handler_upload_chunk extends Hm_Handler_Module {
         $from = $this->request->get['draft_smtp'];
         $filepath = $this->config->get('attachment_dir');
 
-        $userpath = md5($this->session->get('username', false));
+        $user_dir = user_attachment_dir($filepath, $this->session->get('username', false));
+        if (!$user_dir) {
+            Hm_Msgs::add('Invalid upload request', 'danger');
+            return;
+        }
 
-        // create the attachment folder for the profile to avoid
-        if (!is_dir($filepath.'/'.$userpath)) {
-            mkdir($filepath.'/'.$userpath, 0777, true);
+        if (!is_dir($user_dir)) {
+            mkdir($user_dir, 0700, true);
         }
 
         $resumable_identifier = trim(basename((string) ($this->request->get['resumableIdentifier'] ?? '')));
@@ -299,8 +303,8 @@ class Hm_Handler_upload_chunk extends Hm_Handler_Module {
                 continue;
             }
 
-            $temp_dir = $filepath.'/'.$userpath.'/chunks-'.$resumable_identifier;
-            $dest_file = $temp_dir.'/'.$resumable_filename.'.part'.$this->request->get['resumableChunkNumber'];
+            $temp_dir = $user_dir.DIRECTORY_SEPARATOR.'chunks-'.$resumable_identifier;
+            $dest_file = $temp_dir.DIRECTORY_SEPARATOR.$resumable_filename.'.part'.$this->request->get['resumableChunkNumber'];
 
             if ($resumable_identifier === '' || $resumable_filename === ''
                     || dirname($dest_file) !== $temp_dir) {
@@ -308,9 +312,8 @@ class Hm_Handler_upload_chunk extends Hm_Handler_Module {
                 continue;
             }
 
-            // create the temporary directory
             if (!is_dir($temp_dir)) {
-                mkdir($temp_dir, 0777, true);
+                mkdir($temp_dir, 0700, true);
             }
 
             // move the temporary file
@@ -322,6 +325,9 @@ class Hm_Handler_upload_chunk extends Hm_Handler_Module {
                                 $this->request->get['resumableChunkSize'],
                                 $this->request->get['resumableTotalSize'],
                                 $this->request->get['resumableTotalChunks']);
+                if ($result) {
+                    remember_uploaded_file_size($this->session, $resumable_filename, $this->request->get['resumableTotalSize']);
+                }
             }
         }
     }
@@ -440,7 +446,9 @@ class Hm_Handler_load_smtp_servers_from_config extends Hm_Handler_Module {
             $draft_id = $this->request->get['uid'];
         }
 
-        $this->out('uploaded_files', get_uploaded_files($draft_id, $this->session));
+        /* Unprotected so a failed send can replace this with the files just posted.
+           A protected value cannot be overwritten by the submit handler. */
+        $this->out('uploaded_files', get_uploaded_files($draft_id, $this->session), false);
         $settings = $this->user_config;
         $compose_type = $settings->get('smtp_compose_type_setting', DEFAULT_SMTP_COMPOSE_TYPE);
         if ($this->get('is_mobile', false)) {
@@ -467,6 +475,10 @@ class Hm_Handler_load_smtp_servers_from_config extends Hm_Handler_Module {
 class Hm_Handler_process_add_smtp_server extends Hm_Handler_Module {
     public function process() {
         if (isset($this->request->post['submit_smtp_server'])) {
+            if ($this->config->get('single_server_mode', false)) {
+                Hm_Msgs::add('Additional servers cannot be added in single server mode', 'warning');
+            }
+            else {
             list($success, $form) = $this->process_form(array('new_smtp_name', 'new_smtp_address', 'new_smtp_port'));
             if (!$success) {
                 Hm_Msgs::add('You must supply a name, a server and a port', 'warning');
@@ -476,20 +488,33 @@ class Hm_Handler_process_add_smtp_server extends Hm_Handler_Module {
                 if (array_key_exists('tls', $this->request->post) && $this->request->post['tls']) {
                     $tls = true;
                 }
-                if ($con = @fsockopen($form['new_smtp_address'], $form['new_smtp_port'], $errno, $errstr, 2)) {
+                $target = hm_server_connect_target($form['new_smtp_address'], $this->config);
+                $errno = 0;
+                $errstr = '';
+                $con = false;
+                if ($target && hm_server_port_is_valid($form['new_smtp_port'])) {
+                    $con = @fsockopen($target['dial'], (int) $form['new_smtp_port'], $errno, $errstr, 2);
+                }
+                if ($con) {
+                    fclose($con);
                     Hm_SMTP_List::add(array(
                         'name' => $form['new_smtp_name'],
-                        'server' => $form['new_smtp_address'],
+                        'server' => $target['host'],
                         'port' => $form['new_smtp_port'],
-                        'tls' => $tls));
+                        'tls' => $tls,
+                        'tls_verify' => empty($this->request->post['new_smtp_allow_insecure'])));
 
                     Hm_Msgs::add('Added SMTP server!');
                     $this->session->record_unsaved('SMTP server added');
                 }
                 else {
+                    if ($errstr !== '') {
+                        Hm_Debug::add(sprintf('Could not add SMTP server: %s', $errstr));
+                    }
                     $this->session->set('add_form_vals', $form);
-                    Hm_Msgs::add(sprintf('Could not add server: %s', $errstr), 'danger');
+                    Hm_Msgs::add('Could not add server', 'danger');
                 }
+            }
             }
         }
         else {
@@ -721,7 +746,8 @@ class Hm_Handler_process_compose_form_submit extends Hm_Handler_Module {
             'draft_to' => isset($this->request->post['compose_to']) ? $this->request->post['compose_to'] : '',
             'draft_body' => '',
             'draft_subject' => $form['compose_subject'],
-            'draft_smtp' => $smtp_id
+            'draft_smtp' => $smtp_id,
+            'draft_compose_smtp_id' => $form['compose_smtp_id']
         );
         $delivery_receipt = !empty($this->request->post['compose_delivery_receipt']);
         $from_params = '';
@@ -743,6 +769,10 @@ class Hm_Handler_process_compose_form_submit extends Hm_Handler_Module {
         $uploaded_files = get_uploaded_files_from_array(
             $uploaded_files
         );
+        $compose_files = uploaded_files_for_compose_form(
+            $uploaded_files,
+            $this->session->get('uploaded_file_sizes', array())
+        );
 
         /* msg details */
         list($body, $cc, $bcc, $in_reply_to, $draft) = get_outbound_msg_detail($this->request->post, $draft, $body_type);
@@ -751,7 +781,7 @@ class Hm_Handler_process_compose_form_submit extends Hm_Handler_Module {
         $smtp_details = Hm_SMTP_List::dump($smtp_id, true);
         if (!$smtp_details) {
             Hm_Msgs::add('Could not use the selected SMTP server', 'warning');
-            repopulate_compose_form($draft, $this);
+            repopulate_compose_form($draft, $this, $compose_files);
             return;
         }
 
@@ -769,7 +799,7 @@ class Hm_Handler_process_compose_form_submit extends Hm_Handler_Module {
         $mailbox = Hm_SMTP_List::connect($smtp_id, false);
         if (! $mailbox || ! $mailbox->authed()) {
             Hm_Msgs::add("Failed to authenticate to the SMTP server", "danger");
-            repopulate_compose_form($draft, $this);
+            repopulate_compose_form($draft, $this, $compose_files);
             return;
         }
 
@@ -784,7 +814,7 @@ class Hm_Handler_process_compose_form_submit extends Hm_Handler_Module {
         $recipients = $mime->get_recipient_addresses();
         if (empty($recipients)) {
             Hm_Msgs::add("No valid recipients found", "warning");
-            repopulate_compose_form($draft, $this);
+            repopulate_compose_form($draft, $this, $compose_files);
             return;
         }
 
@@ -792,7 +822,7 @@ class Hm_Handler_process_compose_form_submit extends Hm_Handler_Module {
         $err_msg = $mailbox->send_message($from, $recipients, $mime->get_mime_msg(), $this->user_config->get('enable_compose_delivery_receipt_setting', false) && !empty($this->request->post['compose_delivery_receipt']));
         if ($err_msg) {
             Hm_Msgs::add(sprintf("%s", $err_msg), 'danger');
-            repopulate_compose_form($draft, $this);
+            repopulate_compose_form($draft, $this, $compose_files);
             return;
         }
 
@@ -850,6 +880,7 @@ class Hm_Handler_process_compose_form_submit extends Hm_Handler_Module {
         if ($form['draft_id'] > 0) {
             delete_uploaded_files($this->session, 0);
         }
+        forget_uploaded_file_sizes($this->session, $uploaded_files);
     }
 }
 
@@ -904,7 +935,9 @@ class Hm_Handler_process_enable_attachment_reminder_setting extends Hm_Handler_M
  */
 class Hm_Handler_attachment_dir extends Hm_Handler_Module {
     public function process() {
-        $this->out('attachment_dir', $this->config->get('attachment_dir'));
+        $attachment_dir = $this->config->get('attachment_dir');
+        $this->out('attachment_dir', $attachment_dir);
+        $this->out('user_attachment_dir', user_attachment_dir($attachment_dir, $this->session->get('username', false)));
     }
 }
 
@@ -913,17 +946,9 @@ class Hm_Handler_attachment_dir extends Hm_Handler_Module {
  */
 class Hm_Handler_clear_attachment_chunks extends Hm_Handler_Module {
     public function process() {
-        $attachment_dir = $this->config->get('attachment_dir');
-        $rii = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($attachment_dir));
-        foreach ($rii as $file) {
-            if ($file->getFilename() == '.' || $file->getFilename() == '..') {
-                continue;
-            }
-            if (is_dir($file->getPath()) && $file->getPath() != $attachment_dir){
-                if (mb_strpos($file->getPath(), 'chunks-') !== False) {
-                    rrmdir($file->getPath());
-                }
-            }
+        $user_dir = user_attachment_dir($this->config->get('attachment_dir'), $this->session->get('username', false));
+        foreach (user_attachment_chunk_dirs($user_dir) as $chunk_dir) {
+            rrmdir($chunk_dir);
         }
         Hm_Msgs::add('Attachment chunks cleaned');
     }
@@ -961,27 +986,7 @@ class Hm_Output_enable_compose_delivery_receipt_setting extends Hm_Output_Module
  */
 class Hm_Output_attachment_setting extends Hm_Output_Module {
     protected function output() {
-        $size_in_kbs = 0;
-        $num_chunks = 0;
-        if (!is_dir($this->get('attachment_dir'))) {
-            return;
-        }
-        $rii = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($this->get('attachment_dir')));
-        $files = array();
-
-        foreach ($rii as $file) {
-            if ($file->getFilename() == '.' || $file->getFilename() == '..') {
-                continue;
-            }
-            if ($file->isDir()){
-                continue;
-            }
-            if (mb_strpos($file->getPathname(), '.part') !== False) {
-                $num_chunks++;
-                $size_in_kbs += filesize($file->getPathname());
-                $files[] = $file->getPathname();
-            }
-        }
+        list($num_chunks, $size_in_kbs) = count_user_attachment_chunk_parts($this->get('user_attachment_dir'));
         if ($size_in_kbs > 0) {
             $size_in_kbs = round(($size_in_kbs / 1024), 2);
         }
@@ -1254,7 +1259,10 @@ class Hm_Output_compose_form_content extends Hm_Output_Module {
 
         /* select the correct account to unsubscribe from mailing lists */
         $selected_id = false;
-        if (empty($recip) && !empty($from)) {
+        if (!empty($draft) && array_key_exists('draft_compose_smtp_id', $draft) && $draft['draft_compose_smtp_id']) {
+            $selected_id = $draft['draft_compose_smtp_id'];
+        }
+        if ($selected_id === false && empty($recip) && !empty($from)) {
             /* This solves the problem when a profile is not associated with the email */
             $server_found = false;
             foreach ($this->module_output()['compose_profiles'] as $id => $server) {
@@ -1283,7 +1291,7 @@ class Hm_Output_compose_form_content extends Hm_Output_Module {
         // matching that server to preselect on the list of available smtp options
         // relying on recipient here might fail as real recipient is sometimes different
         // than the address specified in the profile
-        if (! empty($reply) && $imap_server) {
+        if ($selected_id === false && ! empty($reply) && $imap_server) {
             foreach ($this->get('compose_profiles') as $profile) {
                 if ($profile['server'] == $imap_server['server'] && $profile['user'] == $imap_server['user']) {
                     $smtp_profiles = profiles_by_smtp_id($this->get('compose_profiles'), $profile['smtp_id']);
@@ -1380,6 +1388,11 @@ class Hm_Output_add_smtp_server_dialog extends Hm_Output_Module {
                                     <br />
                                     <input type="radio" name="tls" id="smtp_notls" value="0" />
                                     <label for="smtp_notls">'.$this->trans('STARTTLS or unencrypted').'</label>
+                                </div>
+                                <div class="form-check mb-3">
+                                    <input class="form-check-input" type="checkbox" name="new_smtp_allow_insecure" id="new_smtp_allow_insecure" value="1" />
+                                    <label class="form-check-label" for="new_smtp_allow_insecure">'.$this->trans('Accept an invalid certificate').'</label>
+                                    <div class="form-text">'.$this->trans('Leave this off unless the server uses a self-signed or private certificate.').'</div>
                                 </div>
 
                                 <div class="">
@@ -1492,7 +1505,7 @@ class Hm_Output_display_configured_smtp_servers extends Hm_Output_Module {
             return '';
         }
 
-        $res = '<div class="subtitle mt-4 fw-bold border-top pt-4">'.$this->trans('SMTP Servers').'</div>';
+        $res = '<div class="subtitle mt-4 fw-bold border-top pt-4"><i class="bi bi-send-check-fill me-2"></i>'.$this->trans('SMTP Servers').'</div>';
         foreach ($list as $index => $vals) {
 
             $no_edit = false;
@@ -1619,6 +1632,13 @@ class Hm_Output_stepper_setup_server_smtp extends Hm_Output_Module {
                        </div>
                    </div>
                  </div>
+                 <div class="form-check mt-2">
+                     <input class="form-check-input" type="checkbox" id="srv_setup_stepper_smtp_allow_insecure" name="srv_setup_stepper_smtp_allow_insecure" value="1">
+                     <label class="form-check-label" for="srv_setup_stepper_smtp_allow_insecure">
+                       '.$this->trans('Accept an invalid certificate').'
+                     </label>
+                     <div class="form-text">'.$this->trans('Leave this off unless the server uses a self-signed or private certificate.').'</div>
+                 </div>
            </div>
         ';
     }
@@ -1629,6 +1649,12 @@ class Hm_Output_stepper_setup_server_smtp extends Hm_Output_Module {
  * @subpackage smtp/handler
  */
 class Hm_Handler_send_scheduled_messages extends Hm_Handler_Module {
+    /* seconds to wait before retrying a server that just failed to connect */
+    const FAILED_SERVER_COOLDOWN = 300;
+
+    /* short connect timeout for this background check */
+    const CONNECT_TIMEOUT = 3;
+
     /**
      * Send delayed messages
      * This should use cron
@@ -1640,10 +1666,23 @@ class Hm_Handler_send_scheduled_messages extends Hm_Handler_Module {
 
         $servers = Hm_IMAP_List::dumpForMailbox();
         $scheduled_msg_count = 0;
+        $failed_servers = $this->session->get('scheduled_send_failed_servers', array());
+        $now = time();
 
         foreach ($servers as $server_id => $config) {
+            // dumpForMailbox() doesn't filter hidden servers like the source list does
+            if (! empty($config['hide'])) {
+                continue;
+            }
+
+            if (isset($failed_servers[$server_id]) && ($now - $failed_servers[$server_id]) < self::FAILED_SERVER_COOLDOWN) {
+                continue;
+            }
+
+            $config['timeout'] = self::CONNECT_TIMEOUT;
             $mailbox = new Hm_Mailbox($server_id, $this->user_config, $this->session, $config);
             if ($mailbox->connect()) {
+                unset($failed_servers[$server_id]);
                 $folder = 'Scheduled';
                 if (! $mailbox->folder_exists($folder)) {
                     continue;
@@ -1660,9 +1699,12 @@ class Hm_Handler_send_scheduled_messages extends Hm_Handler_Module {
                         $scheduled_msg_count++;
                     }
                 }
+            } else {
+                $failed_servers[$server_id] = $now;
             }
         }
 
+        $this->session->set('scheduled_send_failed_servers', $failed_servers);
         $this->out('scheduled_msg_count', $scheduled_msg_count);
     }
 }
@@ -1794,11 +1836,7 @@ function smtp_server_dropdown($data, $output_mod, $recip, $selected_id=false) {
 if (!hm_exists('smtp_refresh_oauth2_token')) {
 function smtp_refresh_oauth2_token($server, $config) {
     if (array_key_exists('expiration', $server) && (int) $server['expiration'] <= time()) {
-        $oauth2_data = get_oauth2_data($config);
-        $details = array();
-        if ($server['server'] == 'smtp.gmail.com') {
-            $details = $oauth2_data['gmail'];
-        }
+        $details = getOauth2ServerDetails($server, $config);
         if (!empty($details)) {
             $oauth2 = new Hm_Oauth2($details['client_id'], $details['client_secret'], $details['client_uri']);
             $result = $oauth2->refresh_token($details['refresh_uri'], $server['refresh_token']);
@@ -2041,8 +2079,9 @@ if (!hm_exists('createFileFromChunks')) {
             } else {
                 rrmdir($temp_dir);
             }
+            return true;
         }
-        return true;
+        return false;
     }
 }
 
@@ -2076,6 +2115,83 @@ function parse_uploaded_files_list($raw) {
         $safe[] = $name;
     }
     return $safe;
+}}
+
+/**
+ * Per-user attachment directory: attachment_dir/md5(username).
+ * Returns false if the username or base path is missing, or the path would escape the base.
+ * @subpackage smtp/functions
+ * @param string $attachment_dir
+ * @param mixed $username
+ * @return string|false
+ */
+if (!hm_exists('user_attachment_dir')) {
+function user_attachment_dir($attachment_dir, $username) {
+    if (!is_string($username) || $username === '' || !is_string($attachment_dir) || $attachment_dir === '') {
+        return false;
+    }
+    $base = rtrim($attachment_dir, '/\\');
+    if ($base === '') {
+        return false;
+    }
+    $dir = $base.DIRECTORY_SEPARATOR.md5($username);
+    if (dirname($dir) !== $base) {
+        return false;
+    }
+    return $dir;
+}}
+
+/**
+ * Immediate chunk directories under a per-user attachment folder.
+ * @subpackage smtp/functions
+ * @param string|false $user_dir
+ * @return array
+ */
+if (!hm_exists('user_attachment_chunk_dirs')) {
+function user_attachment_chunk_dirs($user_dir) {
+    $dirs = [];
+    if (!is_string($user_dir) || $user_dir === '' || !is_dir($user_dir)) {
+        return $dirs;
+    }
+    $user_dir = rtrim($user_dir, '/\\');
+    $entries = @scandir($user_dir);
+    if (!is_array($entries)) {
+        return $dirs;
+    }
+    foreach ($entries as $entry) {
+        if ($entry === '.' || $entry === '..' || !str_starts_with($entry, 'chunks-')) {
+            continue;
+        }
+        $path = $user_dir.DIRECTORY_SEPARATOR.$entry;
+        if (is_dir($path) && dirname($path) === $user_dir) {
+            $dirs[] = $path;
+        }
+    }
+    return $dirs;
+}}
+
+/**
+ * Count in-progress .part files for one user only.
+ * @subpackage smtp/functions
+ * @param string|false $user_dir
+ * @return array{0:int,1:int}
+ */
+if (!hm_exists('count_user_attachment_chunk_parts')) {
+function count_user_attachment_chunk_parts($user_dir) {
+    $num_chunks = 0;
+    $size_in_bytes = 0;
+    foreach (user_attachment_chunk_dirs($user_dir) as $chunk_dir) {
+        $iterator = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($chunk_dir, FilesystemIterator::SKIP_DOTS)
+        );
+        foreach ($iterator as $file) {
+            if ($file->isFile() && mb_strpos($file->getFilename(), '.part') !== false) {
+                $num_chunks++;
+                $size_in_bytes += $file->getSize();
+            }
+        }
+    }
+    return [$num_chunks, $size_in_bytes];
 }}
 
 /**
@@ -2118,6 +2234,89 @@ function get_uploaded_files_from_array($uploaded_files) {
     return $parsed_files;
 }
 }
+
+/**
+ * Remember the original byte size of a finished upload.
+ * The compose form reads this after a failed send instead of opening the file.
+ * @param object $session session interface
+ * @param string $filename uploaded basename
+ * @param mixed $size resumableTotalSize from the upload request
+ * @return void
+ * @subpackage smtp/functions
+ */
+if (!hm_exists('remember_uploaded_file_size')) {
+function remember_uploaded_file_size($session, $filename, $size) {
+    $filename = trim(basename((string) $filename));
+    if ($filename === '' || $filename === '.' || $filename === '..' || !is_numeric($size) || (int) $size < 0) {
+        return;
+    }
+    $sizes = $session->get('uploaded_file_sizes', array());
+    if (!is_array($sizes)) {
+        $sizes = array();
+    }
+    $sizes[$filename] = (int) $size;
+    $session->set('uploaded_file_sizes', $sizes);
+}}
+
+/**
+ * Drop cached upload sizes for files that were sent.
+ * @param object $session session interface
+ * @param array $files file rows or filenames
+ * @return void
+ * @subpackage smtp/functions
+ */
+if (!hm_exists('forget_uploaded_file_sizes')) {
+function forget_uploaded_file_sizes($session, $files) {
+    $sizes = $session->get('uploaded_file_sizes', array());
+    if (!is_array($sizes) || !$sizes) {
+        return;
+    }
+    foreach ($files as $file) {
+        $name = is_array($file) ? ($file['name'] ?? '') : $file;
+        $name = trim(basename((string) $name));
+        if ($name !== '' && $name !== '.' && $name !== '..') {
+            unset($sizes[$name]);
+        }
+    }
+    $session->set('uploaded_file_sizes', $sizes);
+}}
+
+/**
+ * Rows for the compose attachment table after a failed send.
+ * Size comes from the upload cache. When that is missing, the stored file length is used.
+ * @param array $uploaded_files result of get_uploaded_files_from_array()
+ * @param array $cached_sizes filename => original byte size
+ * @return array
+ * @subpackage smtp/functions
+ */
+if (!hm_exists('uploaded_files_for_compose_form')) {
+function uploaded_files_for_compose_form($uploaded_files, $cached_sizes = array()) {
+    if (!is_array($cached_sizes)) {
+        $cached_sizes = array();
+    }
+    $rows = array();
+    foreach ($uploaded_files as $file) {
+        if (!is_array($file) || !isset($file['name']) || $file['name'] === '') {
+            continue;
+        }
+        $size = 0;
+        if (isset($cached_sizes[$file['name']]) && is_numeric($cached_sizes[$file['name']]) && (int) $cached_sizes[$file['name']] >= 0) {
+            $size = (int) $cached_sizes[$file['name']];
+        } elseif (!empty($file['filename']) && is_file($file['filename'])) {
+            $bytes = @filesize($file['filename']);
+            if ($bytes !== false) {
+                $size = (int) $bytes;
+            }
+        }
+        $rows[] = array(
+            'filename' => isset($file['filename']) ? $file['filename'] : '',
+            'name' => $file['name'],
+            'type' => isset($file['type']) ? $file['type'] : 'application/octet-stream',
+            'size' => $size,
+        );
+    }
+    return $rows;
+}}
 
 function prepare_draft_mime($atts, $uploaded_files, $from = false, $name = '', $profile_id = null, $body_type = false) {
     $uploaded_files = get_uploaded_files_from_array($uploaded_files);
@@ -2394,9 +2593,12 @@ function outbound_address_check($mod, $from, $reply_to) {
  * @subpackage smtp/functions
  */
 if (!hm_exists('repopulate_compose_form')) {
-function repopulate_compose_form($draft, $handler_mod) {
+function repopulate_compose_form($draft, $handler_mod, $uploaded_files = null) {
     $handler_mod->out('no_redirect', true);
     $handler_mod->out('compose_draft', $draft);
+    if (is_array($uploaded_files)) {
+        $handler_mod->out('uploaded_files', $uploaded_files);
+    }
     if (array_key_exists('compose_msg_path', $handler_mod->request->post)
         && $handler_mod->request->post['compose_msg_path']) {
         $handler_mod->out('compose_msg_path', $handler_mod->request->post['compose_msg_path']);

@@ -2,124 +2,7 @@
 
 use PHPUnit\Framework\TestCase;
 
-class Sieve_Handler_Test {
-    public $post = array();
-    public $get = array();
-    public $user_config = array();
-    public $config = array();
-    public $input = array();
-    public $modules = array();
-    public $mod = false;
-    public $tls = false;
-    public $rtype = 'HTTP';
-    public $session = array();
-    public $req_obj = false;
-    public $ses_obj = false;
-    public $set;
-    public $module_exec;
-
-    public function __construct($name, $set) {
-        $this->mod = $name;
-        $this->set = $set;
-    }
-
-    public function prep() {
-        $config = new Hm_Mock_Config();
-        $config->mods = $this->modules;
-        foreach ($this->config as $name => $val) {
-            $config->set($name, $val);
-        }
-        $this->module_exec = new Hm_Module_Exec($config);
-        $this->module_exec->user_config = new Hm_Mock_Config();
-        foreach ($this->user_config as $name => $val) {
-            $this->module_exec->user_config->set($name, $val);
-        }
-        $this->req_obj = new Hm_Mock_Request($this->rtype);
-        $this->req_obj->tls = $this->tls;
-        $this->req_obj->post = $this->post;
-        $this->req_obj->get = $this->get;
-        $this->ses_obj = new Hm_Mock_Session();
-        foreach ($this->session as $name => $val) {
-            $this->ses_obj->set($name, $val);
-        }
-        Hm_Handler_Modules::add('test', $this->mod, false, false, false, true, $this->set);
-        $this->module_exec->handler_response = $this->input;
-        Hm_Server_Wrapper::init($this->module_exec->user_config, $this->ses_obj);
-    }
-
-    public function run() {
-        $this->prep();
-        $this->module_exec->run_handler_modules($this->req_obj, $this->ses_obj, 'test');
-        return $this->module_exec;
-    }
-}
-
-class Hm_Test_Sieve_Client {
-    public static $scripts = array();
-    public static $activated = '';
-    public static $renamed = array();
-
-    public function listScripts() {
-        return array_keys(self::$scripts);
-    }
-
-    public function getScript($name) {
-        return self::$scripts[$name] ?? '';
-    }
-
-    public function putScript($name, $script) {
-        self::$scripts[$name] = $script;
-        return true;
-    }
-
-    public function removeScripts($name) {
-        unset(self::$scripts[$name]);
-        return true;
-    }
-
-    public function activateScript($name) {
-        self::$activated = $name;
-        return true;
-    }
-
-    public function renameScript($name, $prefix) {
-        $new_name = $prefix.$name;
-        self::$scripts[$new_name] = self::$scripts[$name] ?? '';
-        unset(self::$scripts[$name]);
-        self::$renamed[] = array($name, $new_name);
-        return true;
-    }
-
-    public function close() {
-        return true;
-    }
-
-    public function getErrorMessage() {
-        return '';
-    }
-
-    public function getExtensions() {
-        return array('fileinto', 'reject');
-    }
-
-    public function getCapabilities() {
-        return array('fileinto', 'reject', 'vacation');
-    }
-}
-
-class Hm_Test_Sieve_Client_Factory {
-    public function init($user_config = null, $imap_account = null, $is_nux_supported = false)
-    {
-        return new Hm_Test_Sieve_Client();
-    }
-}
-
-class Hm_Test_Sieve_Client_Failing_Factory {
-    public function init($user_config = null, $imap_account = null, $is_nux_supported = false)
-    {
-        throw new Exception('Test failure');
-    }
-}
+require_once __DIR__.'/sieve_test_helpers.php';
 
 class Hm_Test_Sievefilters_Handler_Modules extends TestCase {
 
@@ -129,17 +12,6 @@ class Hm_Test_Sievefilters_Handler_Modules extends TestCase {
         Hm_Test_Sieve_Client::$activated = '';
         Hm_Test_Sieve_Client::$renamed = array();
         Hm_Msgs::flush();
-    }
-
-    private function sieveScriptWithSource($source) {
-        return implode("\n", array(
-            "# CYPHT CONFIG HEADER - DON'T REMOVE",
-            '# '.base64_encode(json_encode(array(array('condition' => 'from', 'type' => 'Contains', 'value' => 'sender@example.com')))),
-            '# '.base64_encode(json_encode(array(array('action' => 'keep', 'value' => '')))),
-            '# '.base64_encode($source),
-            '',
-            'require ["fileinto"];',
-        ));
     }
 
     private function editableFilterScript($test_type = 'allof') {
@@ -225,33 +97,6 @@ class Hm_Test_Sievefilters_Handler_Modules extends TestCase {
         $res = $test->run();
 
         $this->assertEquals('Primary Account', $res->handler_response['mailbox_name']);
-    }
-
-    /**
-     * @preserveGlobalState disabled
-     * @runInSeparateProcess
-     */
-    public function test_load_custom_actions_returns_all_cypht_filters() {
-        Hm_Test_Sieve_Client::$scripts = array(
-            'from_list-10-cyphtfilter' => $this->sieveScriptWithSource('message_list'),
-            'from_message-20-cyphtfilter' => $this->sieveScriptWithSource('message'),
-            'manual_script-30-cypht' => "require [\"fileinto\"];",
-        );
-
-        $test = new Sieve_Handler_Test('load_custom_actions', 'sievefilters');
-        $test->config = array('sieve_client_factory' => 'Hm_Test_Sieve_Client_Factory');
-        $test->get = array('list_path' => 'imap_serverA_INBOX');
-        $test->user_config = array(
-            'imap_servers' => $this->imapServersConfig(),
-            'enable_sieve_filter_setting' => true,
-        );
-
-        $res = $test->run();
-        $actions = $res->handler_response['custom_actions'];
-
-        $this->assertCount(2, $actions);
-        $this->assertEquals('from_list-10-cyphtfilter', $actions[0]['id']);
-        $this->assertEquals('from message', $actions[1]['name']);
     }
 
     /**
@@ -512,8 +357,8 @@ class Hm_Test_Sievefilters_Handler_Modules extends TestCase {
         $test = new Sieve_Handler_Test('sieve_toggle_script_state', 'sievefilters');
         $test->config = array('sieve_client_factory' => 'Hm_Test_Sieve_Client_Factory');
         $test->post = array(
-            'imap_account' => 0,
-            'script_state' => 0,
+            'imap_account' => 'Primary Account',
+            'script_state' => 'false',
             'sieve_script_name' => 'manual_script-15-cypht',
         );
         $test->user_config = array(
@@ -523,9 +368,10 @@ class Hm_Test_Sievefilters_Handler_Modules extends TestCase {
 
         $res = $test->run();
 
-        $this->assertTrue($res->handler_response['success']);
+        $this->assertEquals('sdisabled_manual_script-15-cypht', $res->handler_response['new_script_name']);
         $this->assertArrayHasKey('sdisabled_manual_script-15-cypht', Hm_Test_Sieve_Client::$scripts);
         $this->assertEquals(array(array('manual_script-15-cypht', 'sdisabled_manual_script-15-cypht')), Hm_Test_Sieve_Client::$renamed);
+        $this->assertStringNotContainsString('manual_script-15-cypht', Hm_Test_Sieve_Client::$scripts['main_script']);
         $this->assertEquals(array('Script disabled'), Hm_Msgs::get());
     }
 
@@ -789,15 +635,84 @@ class Hm_Test_Sievefilters_Handler_Modules extends TestCase {
         $test = new Sieve_Handler_Test('sieve_toggle_script_state', 'sievefilters');
         $test->config = array('sieve_client_factory' => 'Hm_Test_Sieve_Client_Factory');
         $test->post = array(
-            'imap_account' => 0,
-            'script_state' => 1,
+            'imap_account' => 'Primary Account',
+            'script_state' => 'true',
             'sieve_script_name' => 'sdisabled_manual_script-15-cypht',
         );
         $test->user_config = array('imap_servers' => $this->imapServersConfig(), 'enable_sieve_filter_setting' => true);
         $res = $test->run();
-        $this->assertTrue($res->handler_response['success']);
-        $this->assertArrayHasKey('senabled_sdisabled_manual_script-15-cypht', Hm_Test_Sieve_Client::$scripts);
+        $this->assertEquals('manual_script-15-cypht', $res->handler_response['new_script_name']);
+        $this->assertEqualsCanonicalizing(array('main_script', 'manual_script-15-cypht'), array_keys(Hm_Test_Sieve_Client::$scripts));
+        $this->assertStringContainsString('include :personal "manual_script-15-cypht";', Hm_Test_Sieve_Client::$scripts['main_script']);
         $this->assertEquals(array('Script enabled'), Hm_Msgs::get());
+    }
+
+    /**
+     * @preserveGlobalState disabled
+     * @runInSeparateProcess
+     */
+    public function test_sieve_save_filter_keeps_disabled_state_when_editing_disabled_filter() {
+        Hm_Test_Sieve_Client::$scripts = array(
+            'main_script' => 'require ["include"];',
+            'sdisabled_important_sender-10-cyphtfilter' => $this->editableFilterScript('allof'),
+        );
+        $test = new Sieve_Handler_Test('sieve_save_filter', 'sievefilters');
+        $test->config = array('sieve_client_factory' => 'Hm_Test_Sieve_Client_Factory');
+        $test->post = array(
+            'imap_account' => 'Primary Account',
+            'sieve_filter_name' => 'important sender',
+            'sieve_filter_priority' => '10',
+            'is_editing_filter' => 'true',
+            'current_editing_filter_name' => 'sdisabled_important_sender-10-cyphtfilter',
+            'conditions_json' => json_encode(array((object) array(
+                'condition' => 'from',
+                'type' => 'Contains',
+                'value' => 'sender@example.com',
+            ))),
+            'actions_json' => json_encode(array((object) array(
+                'action' => 'keep',
+                'value' => '',
+                'extra_option_value' => '',
+            ))),
+            'filter_test_type' => 'ALLOF',
+            'filter_source' => 'message_list',
+            'gen_script' => false,
+        );
+        $test->user_config = array('imap_servers' => $this->imapServersConfig(), 'enable_sieve_filter_setting' => true);
+
+        $test->run();
+
+        $this->assertEqualsCanonicalizing(array('main_script', 'sdisabled_important_sender-10-cyphtfilter'), array_keys(Hm_Test_Sieve_Client::$scripts));
+        $this->assertStringNotContainsString('important_sender', Hm_Test_Sieve_Client::$scripts['main_script']);
+        $this->assertEquals(array('Filter saved'), Hm_Msgs::get());
+    }
+
+    /**
+     * @preserveGlobalState disabled
+     * @runInSeparateProcess
+     */
+    public function test_sieve_block_unblock_includes_new_blocked_senders_script_in_main_script() {
+        Hm_Test_Sieve_Client::$scripts = array(
+            'main_script' => "require [\"include\"];\n\ninclude :personal \"manual_script-15-cypht\";\n",
+            'manual_script-15-cypht' => "require [\"fileinto\"];\nkeep;",
+        );
+        $test = new Sieve_Handler_Test('sieve_block_unblock_script', 'sievefilters');
+        $test->config = array('sieve_client_factory' => 'Hm_Test_Sieve_Client_Factory');
+        $test->post = array(
+            'imap_server_id' => 'serverA',
+            'block_action' => 'discard',
+            'scope' => 'sender',
+            'sender' => 'spam@example.com',
+            'reject_message' => '',
+        );
+        $test->user_config = array('imap_servers' => $this->imapServersConfig(), 'enable_sieve_filter_setting' => true);
+
+        $test->run();
+
+        $this->assertStringContainsString('spam@example.com', Hm_Test_Sieve_Client::$scripts['blocked_senders']);
+        $this->assertStringContainsString("include :personal \"blocked_senders\";\ninclude :personal \"manual_script-15-cypht\";", Hm_Test_Sieve_Client::$scripts['main_script']);
+        $this->assertEquals('main_script', Hm_Test_Sieve_Client::$activated);
+        $this->assertEquals(array('Sender Blocked'), Hm_Msgs::get());
     }
 
     /**
@@ -823,4 +738,69 @@ class Hm_Test_Sievefilters_Handler_Modules extends TestCase {
 
         $this->assertEquals(array('Sieve: Test failure'), Hm_Msgs::get());
     }
+
+    /* ------------------------------------------------------------------ *
+     * process_enable_sieve_filter_setting - the switch every handler above
+     * checks with should_skip_execution()
+     * ------------------------------------------------------------------ */
+
+    /**
+     * @preserveGlobalState disabled
+     * @runInSeparateProcess
+     */
+    public function test_process_enable_sieve_filter_setting_saves_checked_box() {
+        $test = new Sieve_Handler_Test('process_enable_sieve_filter_setting', 'sievefilters');
+        $test->post = array('save_settings' => 1, 'enable_sieve_filter' => 1);
+
+        $res = $test->run();
+
+        $this->assertEquals(1, $res->handler_response['new_user_settings']['enable_sieve_filter_setting']);
+    }
+
+    /**
+     * The settings form submits 0 for a box that was just unchecked.
+     *
+     * @preserveGlobalState disabled
+     * @runInSeparateProcess
+     */
+    public function test_process_enable_sieve_filter_setting_saves_unchecked_box() {
+        $test = new Sieve_Handler_Test('process_enable_sieve_filter_setting', 'sievefilters');
+        $test->post = array('save_settings' => 1, 'enable_sieve_filter' => 0);
+
+        $res = $test->run();
+
+        $this->assertEquals(0, $res->handler_response['new_user_settings']['enable_sieve_filter_setting']);
+    }
+
+    /**
+     * The settings form only submits changed fields, so an absent box has to be
+     * read as "unchanged" rather than "off".
+     *
+     * @preserveGlobalState disabled
+     * @runInSeparateProcess
+     */
+    public function test_process_enable_sieve_filter_setting_ignores_absent_box() {
+        $test = new Sieve_Handler_Test('process_enable_sieve_filter_setting', 'sievefilters');
+        $test->post = array('save_settings' => 1);
+
+        $res = $test->run();
+
+        $this->assertArrayNotHasKey('enable_sieve_filter_setting', $res->handler_response['new_user_settings']);
+    }
+
+    /**
+     * @preserveGlobalState disabled
+     * @runInSeparateProcess
+     */
+    public function test_process_enable_sieve_filter_setting_reads_stored_value_when_not_saving() {
+        $test = new Sieve_Handler_Test('process_enable_sieve_filter_setting', 'sievefilters');
+        $test->post = array();
+        $test->user_config = array('enable_sieve_filter_setting' => true);
+
+        $res = $test->run();
+
+        $this->assertTrue($res->handler_response['user_settings']['enable_sieve_filter']);
+        $this->assertSame(array(), $res->handler_response['new_user_settings']);
+    }
+
 }
